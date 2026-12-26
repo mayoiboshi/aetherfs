@@ -1,0 +1,30 @@
+[package]
+name = "aetherfs-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "afs"
+path = "src/main.rs"
+
+[dependencies]
+aetherfs-apfs.workspace = true
+aetherfs-cas.workspace = true
+aetherfs-sandbox.workspace = true
+aetherfs-workspace.workspace = true
+aetherfs-view.workspace = true
+aetherfs-host.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+blake3.workspace = true
+
+[lints]
+workspace = true

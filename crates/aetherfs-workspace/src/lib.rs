@@ -1,0 +1,66 @@
+//! Workspace lifecycle, snapshot/rollback/fork, diff, publish, and apply management for AetherFS.
+
+mod apply;
+mod accounting;
+mod capture;
+mod code_view;
+mod diff;
+mod delivery;
+mod delivery_apply;
+mod delivery_code_view;
+mod delete;
+mod docs_view;
+mod frozen_git;
+mod error;
+pub mod git_util;
+mod health;
+mod index;
+pub mod links;
+mod manager;
+mod migrate;
+mod project;
+mod publish;
+pub mod remote;
+mod sandbox;
+mod scaffold;
+mod snapshot;
+mod spawn;
+mod types;
+
+pub use aetherfs_sandbox::{AgentProfile, SandboxConfig};
+pub use accounting::{GlobalSpaceAccounting, WorkspaceSpaceAccounting};
+pub use code_view::{
+    CodeViewEntry, CodeViewFile, CodeViewRepoSummary, CodeViewTree, MaterializedCodeView,
+};
+pub use docs_view::{
+    DeleteInputResult, ImportInputsResult, PromoteToDocsResult, WorkspaceFileContent,
+    WorkspaceFileEntry, WorkspaceFileTree, WorkspaceFolderCounts,
+};
+pub use delivery::{DeliveryCreateRequest, DeliveryDetail};
+pub use delivery_apply::{
+    DeliveryApplyDryRunRequest, DeliveryApplyPlanReport, DeliveryApplyResult,
+};
+pub use error::WorkspaceError;
+pub use git_util::discover_git_repos;
+pub use health::WorkspaceHealth;
+pub use links::{
+    AetherConfig, ShortcutsDirUpdate, config_path, default_external_shortcuts_dir, expand_tilde,
+    external_shortcuts_dir, read_config, set_shortcuts_dir, write_config,
+};
+pub use manager::WorkspaceManager;
+pub use migrate::LegacyMigrationReport;
+pub use project::{
+    AddProjectRepoRequest, AddWorkspaceRepoRequest, CreateProjectRequest, ProjectDetail,
+};
+pub use remote::{ensure_remote_mirror, is_git_url, repo_name_from_git_url, validate_git_url};
+pub use scaffold::ensure_standard_workspace_layout;
+pub use types::{
+    ApplyMode, ApplyReport, ApplyRequest, CheckpointResult, DeliverableFileInfo, DehydrateResult,
+    DiffFileChange, DiffHunk, DiffKind, DiffReport, DetectedGitRepo, EnvMountSpec, InheritedChange,
+    PublishRequest, RepoApplySummary, RollbackResult, SpawnRequest, SpawnResult, SpawnSource,
+    SnapshotMeta, TreeUsageSummary, WorkspaceDetail, WorkspacePaths,
+    DeleteWorkspacePreflight, DeleteWorkspaceResult, DeleteProjectResult,
+};
+
+#[cfg(test)]
+mod tests;

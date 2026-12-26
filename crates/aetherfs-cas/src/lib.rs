@@ -1,0 +1,25 @@
+//! Content-addressed storage, metadata database, environment base pool, journals, and GC for AetherFS.
+
+mod cas;
+mod db;
+mod env_base;
+mod error;
+mod gc;
+mod home;
+mod journal;
+
+pub use cas::{CasStore, hash_bytes, hash_file, parse_env_blob_ref, validate_hash};
+pub use db::{
+    ApplyEventRecord, ApplyPlanRecord, ArtifactRecord, ArtifactVersionRecord, BlobRecord,
+    CURRENT_SCHEMA_VERSION, DeliveryArtifactRecord, DeliveryRecord, DeliveryRepoRecord,
+    EnvBaseRecord, GitBaseRecord, MetaDb, ProjectRecord, ProjectRepoRecord, SchemaMigrationRecord,
+    SnapshotEntry, SnapshotRecord, WorkspaceRecord, WorkspaceRepoRecord,
+};
+pub use env_base::{DetectedLockfile, detect_lockfile};
+pub use error::CasError;
+pub use gc::{GcReport, StorageStats};
+pub use home::AetherHome;
+pub use journal::{DeliveryFileIdentity, compensate_delivery, JournalEntry, JournalOp, JournalPhase, JournalStore, RepairReport};
+
+#[cfg(test)]
+mod tests;

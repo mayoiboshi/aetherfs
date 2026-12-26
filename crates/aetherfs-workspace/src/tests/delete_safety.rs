@@ -1,0 +1,369 @@
+use super::*;
+use aetherfs_cas::{JournalEntry, JournalOp, JournalPhase};
+
+fn spawn_git_ws(mgr: &WorkspaceManager, origin: &Path, project_id: Option<String>) -> SpawnResult {
+    mgr.spawn(SpawnRequest {
+        source: SpawnSource::Git {
+            repo_path: origin.to_path_buf(),
+            rev: None,
+        },
+        project_id,
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+fn assert_origin_untouched(origin: &Path, head: &str) {
+    assert!(origin.join(".git").is_dir(), "origin .git must remain");
+    assert_eq!(git(origin, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(origin, &["status", "--porcelain"]), "");
+    assert_eq!(
+        fs::read(origin.join("tracked.txt")).unwrap(),
+        b"line1\nline2\nline3\n"
+    );
+}
+
+#[test]
+fn workspace_delete_clean_removes_owned_copy_and_preserves_origin() {
+    let (tmp, home, mgr) = setup();
+    let origin = tmp.path().join("origin-clean");
+    let base_commit = init_git_repo(&origin);
+
+    let ws = spawn_git_ws(&mgr, &origin, None);
+    let ws_id = ws.workspace.ws_id.clone();
+
+    // Unfrozen commit ahead of base is unsaved, but becomes safe once frozen in a Delivery.
+    fs::write(
+        ws.paths.work.join("tracked.txt"),
+        b"line1\nline2 changed in ws\nline3\n",
+    )
+    .unwrap();
+    git(&ws.paths.work, &["add", "-A"]);
+    git(&ws.paths.work, &["commit", "-m", "ws change"]);
+
+    let unfrozen_err = mgr.workspace_delete(&ws_id, false).unwrap_err();
+    assert_eq!(unfrozen_err.error_code(), "WORKSPACE_HAS_UNSAVED_CHANGES");
+    assert!(ws.paths.root.exists());
+
+    let frozen = mgr
+        .delivery_create(DeliveryCreateRequest {
+            ws_id: ws_id.clone(),
+            title: "freeze before delete".into(),
+            summary: None,
+            evidence: vec![],
+            commit_message: None,
+            branch: None,
+        })
+        .unwrap();
+    let delivery_id = frozen.delivery.delivery_id.clone();
+    assert!(home.delivery_dir(&delivery_id).is_dir());
+
+    let view_live = mgr.materialize_code_view_readonly(&ws_id).unwrap();
+    let view_snap = home
+        .views_dir()
+        .join(format!("{ws_id}-snap-manualtest01"));
+    fs::create_dir_all(&view_snap).unwrap();
+    fs::write(view_snap.join("readonly.txt"), b"snapshot view").unwrap();
+    fs::set_permissions(view_snap.join("readonly.txt"), fs::Permissions::from_mode(0o444)).unwrap();
+    fs::set_permissions(&view_snap, fs::Permissions::from_mode(0o555)).unwrap();
+    assert!(view_live.path.is_dir());
+
+    let res = mgr.workspace_delete(&ws_id, false).unwrap();
+    assert_eq!(res.ws_id, ws_id);
+    assert!(res.removed_dir);
+    assert!(res.removed_views >= 2, "expected both views removed: {res:?}");
+    assert_eq!(res.removed_deliveries, 1);
+
+    assert!(!ws.paths.root.exists(), "workspace root removed");
+    assert!(!home.delivery_dir(&delivery_id).exists(), "delivery dir removed");
+    assert!(!view_live.path.exists(), "code view dir removed");
+    assert!(!view_snap.exists(), "snapshot view dir removed");
+    assert!(
+        !home.workspaces_dir().join(format!(".{ws_id}.lock")).exists(),
+        "lock file cleaned"
+    );
+
+    let db = mgr.store().db();
+    assert!(db.get_workspace(&ws_id).unwrap().is_none());
+    assert!(db.list_workspace_repos(&ws_id).unwrap().is_empty());
+    assert!(db.list_deliveries(Some(&ws_id)).unwrap().is_empty());
+    assert!(db.list_artifact_versions(&ws_id, None).unwrap().is_empty());
+    assert!(db.list_apply_events(Some(&ws_id), None).unwrap().is_empty());
+
+    assert_origin_untouched(&origin, &base_commit);
+    assert!(home.bases_dir().exists(), "bases dir untouched");
+
+    let clean_untracked = spawn_git_ws(&mgr, &origin, None);
+    let clean_id = clean_untracked.workspace.ws_id.clone();
+    let res2 = mgr.workspace_delete(&clean_id, false).unwrap();
+    assert!(res2.removed_dir);
+    assert_origin_untouched(&origin, &base_commit);
+}
+
+#[test]
+fn workspace_delete_updates_project_default_and_next_remaining() {
+    let (tmp, _home, mgr) = setup();
+    let root = tmp.path().join("proj-root");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("README.md"), b"project root").unwrap();
+    let origin = root.join("repo-a");
+    let origin_head = init_git_repo(&origin);
+
+    let detail = mgr
+        .project_create(CreateProjectRequest {
+            name: "Default WS Project".into(),
+            root_path: Some(root.clone()),
+            description: None,
+            create_default_workspace: true,
+        })
+        .unwrap();
+    let pid = detail.project.project_id.clone();
+    let def_ws = detail.project.default_ws_id.clone().unwrap();
+    let extra = spawn_git_ws(&mgr, &origin, Some(pid.clone()));
+    let extra_id = extra.workspace.ws_id;
+
+    let res = mgr.workspace_delete(&def_ws, false).unwrap();
+    assert!(res.removed_dir);
+    let proj_after = mgr.store().db().get_project(&pid).unwrap().unwrap();
+    assert_eq!(
+        proj_after.default_ws_id.as_deref(),
+        Some(extra_id.as_str()),
+        "default_ws_id moves to remaining ws"
+    );
+
+    // Deleting the remaining workspace clears default_ws_id to NULL and never touches root_path.
+    mgr.workspace_delete(&extra_id, false).unwrap();
+    let proj_final = mgr.store().db().get_project(&pid).unwrap().unwrap();
+    assert_eq!(proj_final.default_ws_id, None);
+    assert!(root.join("README.md").is_file(), "project root_path untouched");
+    assert_origin_untouched(&origin, &origin_head);
+}
+
+#[test]
+fn workspace_delete_busy_and_unsaved_guards_block_without_force() {
+    let (tmp, _home, mgr) = setup();
+    let origin = tmp.path().join("origin-guard");
+    let base_commit = init_git_repo(&origin);
+    let ws = spawn_git_ws(&mgr, &origin, None);
+    let id = ws.workspace.ws_id.clone();
+
+    // 1. Busy lock held by a running session blocks even force=true.
+    let holder = mgr.workspace_guard(&id, false).unwrap();
+    let other = WorkspaceManager::open(mgr.home().clone()).unwrap();
+    let busy_err = other.workspace_delete(&id, true).unwrap_err();
+    assert_eq!(busy_err.error_code(), "WORKSPACE_BUSY");
+    assert_eq!(busy_err.exit_code(), 3);
+    assert!(ws.paths.root.exists());
+    drop(holder);
+
+    // 2. Dirty working tree is blocked without force, removed with force; origin untouched.
+    fs::write(ws.paths.work.join("tracked.txt"), b"dirty local edit\n").unwrap();
+    let dirty_err = mgr.workspace_delete(&id, false).unwrap_err();
+    assert_eq!(dirty_err.error_code(), "WORKSPACE_HAS_UNSAVED_CHANGES");
+    assert_eq!(dirty_err.exit_code(), 3);
+    assert_eq!(
+        dirty_err.next_command(),
+        Some(format!("afs remove --ws {id} --force").as_str())
+    );
+    assert!(ws.paths.work.join("tracked.txt").exists());
+    assert_origin_untouched(&origin, &base_commit);
+
+    let forced = mgr.workspace_delete(&id, true).unwrap();
+    assert!(forced.removed_dir);
+    assert_origin_untouched(&origin, &base_commit);
+
+    // 3. Unpublished file in legacy outputs/ triggers refusal; publishing it clears the refusal.
+    let ws2 = spawn_git_ws(&mgr, &origin, None);
+    let id2 = ws2.workspace.ws_id.clone();
+    fs::write(ws2.paths.outputs.join("report.md"), b"# draft report\n").unwrap();
+    let out_err = mgr.workspace_delete(&id2, false).unwrap_err();
+    assert_eq!(out_err.error_code(), "WORKSPACE_HAS_UNSAVED_CHANGES");
+    mgr.publish(PublishRequest {
+        ws_id: id2.clone(),
+        rel_path: "report.md".into(),
+        title: Some("Report".into()),
+        kind: Some("doc".into()),
+        summary: None,
+    })
+    .unwrap();
+    let res = mgr.workspace_delete(&id2, false).unwrap();
+    assert!(res.removed_dir);
+    assert_origin_untouched(&origin, &base_commit);
+}
+
+#[test]
+fn project_delete_detach_vs_cascade_and_origin_safety() {
+    let (tmp, _home, mgr) = setup();
+    let root = tmp.path().join("cascade-root");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("keep.txt"), b"keep in root").unwrap();
+    let origin = root.join("repo");
+    let base_commit = init_git_repo(&origin);
+
+    // Mode 1: detach keeps child workspaces as standalone.
+    let p1 = mgr
+        .project_create(CreateProjectRequest {
+            name: "Detach Me".into(),
+            root_path: Some(root.clone()),
+            description: None,
+            create_default_workspace: false,
+        })
+        .unwrap();
+    let w1 = spawn_git_ws(&mgr, &origin, Some(p1.project.project_id.clone()));
+    let w2 = spawn_git_ws(&mgr, &origin, Some(p1.project.project_id.clone()));
+    let det = mgr.project_delete(&p1.project.project_id, false, false).unwrap();
+    assert_eq!(det.detached_workspaces.len(), 2);
+    assert!(det.deleted_workspaces.is_empty());
+    assert!(
+        mgr.store()
+            .db()
+            .get_project(&p1.project.project_id)
+            .unwrap()
+            .is_none()
+    );
+    for w in [&w1, &w2] {
+        assert!(w.paths.root.is_dir(), "detached workspace dir kept");
+        assert_eq!(mgr.get_workspace(&w.workspace.ws_id).unwrap().project_id, None);
+    }
+
+    // Mode 2: cascade precheck fails atomically when any child is dirty without force.
+    let p2 = mgr
+        .project_create(CreateProjectRequest {
+            name: "Cascade Me".into(),
+            root_path: Some(root.clone()),
+            description: None,
+            create_default_workspace: false,
+        })
+        .unwrap();
+    let w3 = spawn_git_ws(&mgr, &origin, Some(p2.project.project_id.clone()));
+    let w4 = spawn_git_ws(&mgr, &origin, Some(p2.project.project_id.clone()));
+    fs::write(w4.paths.work.join("tracked.txt"), b"dirty child\n").unwrap();
+
+    let err = mgr.project_delete(&p2.project.project_id, true, false).unwrap_err();
+    assert_eq!(err.error_code(), "WORKSPACE_HAS_UNSAVED_CHANGES");
+    assert!(
+        mgr.store()
+            .db()
+            .get_project(&p2.project.project_id)
+            .unwrap()
+            .is_some(),
+        "project kept on failed precheck"
+    );
+    assert!(w3.paths.root.is_dir(), "sibling workspace not partially deleted");
+    assert!(w4.paths.root.is_dir());
+
+    // Busy child also blocks cascade cleanly.
+    let lease = mgr.workspace_guard(&w3.workspace.ws_id, false).unwrap();
+    let other = WorkspaceManager::open(mgr.home().clone()).unwrap();
+    let busy_err = other.project_delete(&p2.project.project_id, true, true).unwrap_err();
+    assert_eq!(busy_err.error_code(), "WORKSPACE_BUSY");
+    drop(lease);
+    assert!(
+        mgr.store()
+            .db()
+            .get_project(&p2.project.project_id)
+            .unwrap()
+            .is_some()
+    );
+
+    let casc = mgr.project_delete(&p2.project.project_id, true, true).unwrap();
+    assert_eq!(casc.deleted_workspaces.len(), 2);
+    assert!(!w3.paths.root.exists());
+    assert!(!w4.paths.root.exists());
+    assert!(
+        mgr.store()
+            .db()
+            .get_project(&p2.project.project_id)
+            .unwrap()
+            .is_none()
+    );
+
+    assert_eq!(fs::read(root.join("keep.txt")).unwrap(), b"keep in root");
+    assert_origin_untouched(&origin, &base_commit);
+}
+
+#[test]
+fn delete_workspace_journal_crash_recovery_via_repair() {
+    let (_tmp, home, mgr) = setup();
+    let journals = mgr.store().journals().unwrap();
+
+    // Case A: crashed after quarantine rename at Prepared (before DB commit) -> restore directory.
+    let ws_a = mgr.spawn(Default::default()).unwrap();
+    let id_a = ws_a.workspace.ws_id.clone();
+    fs::write(ws_a.paths.work.join("important.txt"), b"recover me").unwrap();
+    let q_a = home.quarantine_dir().join("del-ws-crash-a");
+    fs::rename(&ws_a.paths.root, &q_a).unwrap();
+
+    let mut ja = JournalEntry::new(JournalOp::DeleteWorkspace, "del-ws-crash-a");
+    ja.phase = JournalPhase::Prepared;
+    ja.target_path = Some(ws_a.paths.root.clone());
+    ja.quarantine_path = Some(q_a.clone());
+    ja.db_table = Some("workspaces".into());
+    ja.db_row_id = Some(id_a.clone());
+    journals.write(&mut ja).unwrap();
+
+    let report = mgr.store().repair().unwrap();
+    assert!(report.errors.is_empty(), "repair errors: {:?}", report.errors);
+    assert!(report.restored >= 1);
+    assert!(ws_a.paths.root.is_dir());
+    assert_eq!(
+        fs::read_to_string(ws_a.paths.work.join("important.txt")).unwrap(),
+        "recover me"
+    );
+    assert!(!q_a.exists());
+    assert_eq!(
+        journals.read("del-ws-crash-a").unwrap().unwrap().phase,
+        JournalPhase::RolledBack
+    );
+    assert!(mgr.get_workspace(&id_a).is_ok());
+
+    // Case B: Started phase before any rename -> simply marks RolledBack, keeps directory.
+    let mut jb = JournalEntry::new(JournalOp::DeleteWorkspace, "del-ws-crash-b");
+    jb.target_path = Some(ws_a.paths.root.clone());
+    jb.db_row_id = Some(id_a.clone());
+    journals.write(&mut jb).unwrap();
+    let report_b = mgr.store().repair().unwrap();
+    assert!(report_b.errors.is_empty());
+    assert!(ws_a.paths.root.is_dir());
+    assert_eq!(
+        journals.read("del-ws-crash-b").unwrap().unwrap().phase,
+        JournalPhase::RolledBack
+    );
+
+    // Case C: committed deletion crashed before sidecar cleanup -> finishes removal of quarantine, deliveries, views.
+    let ws_c = mgr.spawn(Default::default()).unwrap();
+    let id_c = ws_c.workspace.ws_id.clone();
+    let q_c = home.quarantine_dir().join("del-ws-crash-c");
+    fs::rename(&ws_c.paths.root, &q_c).unwrap();
+    let delivery_dir = home.delivery_dir("del-crash-c");
+    fs::create_dir_all(&delivery_dir).unwrap();
+    fs::write(delivery_dir.join("bundle"), b"data").unwrap();
+    let view_c = home.views_dir().join(format!("{id_c}-code"));
+    fs::create_dir_all(&view_c).unwrap();
+
+    let mut jc = JournalEntry::new(JournalOp::DeleteWorkspace, "del-ws-crash-c");
+    jc.phase = JournalPhase::Committed;
+    jc.target_path = Some(ws_c.paths.root.clone());
+    jc.quarantine_path = Some(q_c.clone());
+    jc.db_table = Some("workspaces".into());
+    jc.db_row_id = Some(id_c.clone());
+    jc.detail = Some(serde_json::to_string(&vec!["del-crash-c".to_string()]).unwrap());
+    journals.write(&mut jc).unwrap();
+
+    let report_c = mgr.store().repair().unwrap();
+    assert!(report_c.errors.is_empty(), "repair errors: {:?}", report_c.errors);
+    assert!(report_c.completed >= 1);
+    assert!(!q_c.exists());
+    assert!(!delivery_dir.exists());
+    assert!(!view_c.exists());
+    assert_eq!(
+        journals.read("del-ws-crash-c").unwrap().unwrap().phase,
+        JournalPhase::Completed
+    );
+    assert!(mgr.get_workspace(&id_c).is_err(), "DB row removed after committed recovery");
+
+    assert_eq!(
+        serde_json::to_string(&JournalOp::DeleteWorkspace).unwrap(),
+        "\"delete_workspace\""
+    );
+}

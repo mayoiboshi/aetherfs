@@ -1,0 +1,58 @@
+# AetherFS 2.0.0-rc.1
+
+2026-12-25 · macOS arm64 · 本机 APFS · SQLite schema 3
+
+本地候选版适用于个人或小范围试点，建议从可恢复的项目副本开始。保留原始项目、独立备份和原版程序。未做开发者证书签名、公证、外部发布或生产数据迁移。不要把唯一一份工作数据放进候选版。
+
+## 验证与启动
+
+将两个压缩包、外部 SHA256SUMS 放在同一目录。在该目录核对摘要并解压到一个新位置。目录一经初始化请勿搬移。
+
+```bash
+shasum -a 256 -c AetherFS-2.0.0-rc.1-SHA256SUMS
+mkdir AetherFS-install
+tar -xzf AetherFS-2.0.0-rc.1-macos-arm64.tar.gz -C AetherFS-install
+cd AetherFS-install/AetherFS-2.0.0-rc.1
+shasum -a 256 -c SHA256SUMS
+./bin/afs --version
+./bin/afs-rc status --json
+```
+
+- 双击 `打开工作台.command` 体验三仓示例。也可以用 `./scripts/start-trial-ui.sh` 启动，`./scripts/stop-trial-ui.sh` 停止。仅使用 `trial-home/` 和 `demo-origin/`。默认端口 4742，冲突时自动换端口。
+- 试自己的副本用 `./bin/afs-rc`，独立数据目录为 `rc-home/`。运行 `./bin/afs-rc ui --port 0` 后使用终端打印的私有链接，在终端按 Ctrl+C 停止。不要分享带访问令牌的链接。
+- 普通用户始终使用上述入口。直接运行 `libexec/afs` 可能访问默认数据目录。
+- `apply --delivery ... --dry-run` 先生成计划，核实文件、目标路径和分支后才确认。确认操作会写入指定目标。回退本地数据目录不会撤销已导出文件或已建立的 Git 分支。 预演后会核对候选 Git 包的完整内容，旧 Git 计划缺少摘要或报目标变化时请重新预演。
+
+## 数据安全与兼容性
+
+- 只有脚手架实际新建且设备号、文件号、创建时间仍一致的顶层 `scratch/` 作为临时区。它的内容在脱水、回滚或派生后不会保留。原有同名路径和旧工作区默认保留。历史版本从未存下的字节只能从其他备份找回。旧快照若无法证明曾保存当前用户的同名路径，回滚会拒绝覆盖。
+- 并发封版在同一工作区依次进行。繁忙超时后待前一请求结束再重试。Agent 运行时可封版，涉及替换目录的操作需等待。外部编辑器不受托管锁约束，脱水或回滚前先停止外部写入、关闭相关文件并保存检查点。
+- 空间不足时停止写入并在卷上释放无关空间。保留整个数据目录的副本，运行同一入口的 `repair --json` 并查看 `errors` 和 `warnings`，再检查 `status --json`。如有未决日志、损坏记录或隔离文件，先核对内容，不要删除 `quarantine/` 或强行 GC。 中断时若保留了未提交的新目录，修复报告会说明位置。`quarantine/*.uncommitted` 保留至人工核对，GC 会跳过它。
+- 普通文件保存内容、权限和修改时间。未承诺保留 xattr、ACL、硬链接关系、特殊文件、非 UTF-8 路径或外部 Git 对象库。请勿对数据库、虚拟机镜像等持续写入的数据直接使用。APFS 共享块随写入变化，逻辑字节数和去重对象数不等于实测物理节省。
+- 未验证整机断电、跨卷与大规模长期运行。请勿混用版本或把独立试点目录当成唯一备份。源码构建需要 Rust 1.88 或以上、锁定依赖、Git，验收脚本还需要 Node.js 与 macOS 命令行工具。
+
+## 已有数据的升级演练与回退
+
+本包默认采用并行安装。原版与原数据均无需更改。停用示例或空白实例后，继续使用原安装即可。试点期间的新增成果需单独保留。
+
+以下仅供有意迁移已有独立实例时使用。首次验证应使用完全独立的测试来源及数据目录。生产来源的绝对路径可能记录在元数据中，单独复制数据库无法隔离回流。
+
+1. 关闭该数据目录的所有 UI、CLI、Agent 和外部写入者。记录原程序版本、绝对路径、工作区 HEAD 与重要文件摘要。对整个数据目录离线备份，包括工作区、Git 对象、依赖、CAS、日志和交付包。将备份放在另一个新目录并校验可读取。
+2. 仅在明确指定测试目录后运行新程序，如 `./libexec/afs --home "$TEST_HOME" status --json`。先确认 TEST_HOME 为预期的非空绝对路径。非空旧库自动备份至 `backups/meta-v<版本>-<时间>-<PID>.db` 后事务迁移。该文件只含元数据。新版本会拒绝打开更高 schema 的数据库。
+3. 核对工作区、快照、交付和文件内容，在测试副本中完成一次封版与恢复。未经核对不要确认回流或执行 GC。需要回退时先停止所有新进程，将升级后的整个目录移至另一个未占用位置，保留升级后的新工作。把离线备份恢复到原绝对路径，用原版程序核对历史 HEAD、文件摘要和工作区状态。禁止用旧版直接打开升级后的库。
+
+## 从源码复验
+
+在源码根目录运行。离线构建需事先备齐 Cargo.lock 中的依赖。脚本在临时目录里建立新实例，空间故障测试会创建、挂载并卸载一个 96 MiB 的一次性 APFS 镜像。
+
+```bash
+export RUSTFLAGS='-D warnings'
+cargo test --release --locked --offline --workspace --no-fail-fast
+cargo build --release --locked --offline
+node tools/verify-rc.mjs target/release/afs
+bash tools/verify-space.sh target/release/afs
+bash tools/package-rc.sh /tmp/afs-fresh-release
+node tools/verify-trial.mjs /tmp/afs-fresh-release/AetherFS-2.0.0-rc.1-macos-arm64.tar.gz
+```
+
+完整演练使用 `node tools/verify-rc.mjs target/release/afs /path/to/previous-v2-afs /path/to/repo-a /path/to/repo-b /path/to/repo-c`。旧程序须为 schema 2 的原始可执行文件，传 `-` 可略过升级演练。提供三个干净、受信任且独立的本地 Git 仓库。脚本仅读取原目录并在副本中演练，最终核对三个来源的完整文件摘要。

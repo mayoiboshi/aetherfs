@@ -1,0 +1,40 @@
+#!/bin/bash
+set -euo pipefail
+# Keep the demo separate from any installed copy.
+umask 077
+root="$(cd -P "$(dirname "$0")/.." && pwd -P)"
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
+if [[ "${0##*/}" == afs-rc ]]; then
+    export AETHERFS_HOME="$root/rc-home"
+    export PATH="$root/libexec:$PATH"
+else
+    export AETHERFS_HOME="$root/trial-home"
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+    export PATH="$root/bin:$PATH"
+fi
+if [[ "$#" == 1 && ( "$1" == --version || "$1" == -V || "$1" == --help || "$1" == -h ) ]]; then
+    exec "$root/libexec/afs" "$@"
+fi
+for arg in "$@"; do
+    case "$arg" in
+        --) break ;;
+        --home|--home=*) echo "试用包已固定独立数据目录，请省略 --home" >&2; exit 2 ;;
+    esac
+done
+if [[ -L "$AETHERFS_HOME" || -L "$AETHERFS_HOME/.root" ]]; then
+    echo "拒绝通过符号链接打开数据目录。" >&2
+    exit 3
+fi
+if [[ ! -f "$AETHERFS_HOME/.root" ]]; then
+    if [[ "${0##*/}" == afs-rc ]]; then
+        mkdir "$AETHERFS_HOME" || { echo "无法安全初始化 rc-home，请检查已有目录。" >&2; exit 3; }
+        printf '%s\n' "$root" > "$AETHERFS_HOME/.root"
+    else
+        "$root/scripts/init-demo.sh" >&2
+    fi
+fi
+if [[ "$(head -n 1 "$AETHERFS_HOME/.root")" != "$root" ]]; then
+    echo "已初始化的数据引用原目录。请在原位置运行，或在新目录重新解压干净试用包。" >&2
+    exit 3
+fi
+exec "$root/libexec/afs" "$@"
