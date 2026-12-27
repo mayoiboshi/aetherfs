@@ -26,6 +26,14 @@ impl Fixture {
         let base = fs::canonicalize(temp.path()).unwrap();
 
         let origin_repo = base.join("origin-repo");
+        // Exercise the write policy on a real local repository. A partial
+        // .git directory can make Git fail discovery before trying to write.
+        let init = Command::new("git")
+            .args(["init", "-q", "--template=", "-b", "main"])
+            .arg(&origin_repo)
+            .output()
+            .expect("initialize the disposable Git fixture");
+        assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
         let origin_git = origin_repo.join(".git");
         fs::create_dir_all(origin_git.join("hooks")).unwrap();
         fs::write(
@@ -33,7 +41,6 @@ impl Fixture {
             b"original tracked content\n",
         )
         .unwrap();
-        fs::write(origin_git.join("HEAD"), b"ref: refs/heads/main\n").unwrap();
         fs::write(
             origin_git.join("hooks/pre-commit"),
             b"#!/bin/sh\nexit 0\n",
