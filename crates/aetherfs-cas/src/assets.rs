@@ -46,7 +46,11 @@ BEGIN SELECT RAISE(ABORT,'asset snapshot belongs to another project'); END;
 pub struct ProjectAsset {
     pub asset_id: String,
     pub project_id: String,
+    /// Stable component of inputs/<name>. Never replace this with display text.
     pub name: String,
+    /// Effective catalog title (defaults to the mount name).
+    #[serde(default)]
+    pub display_name: String,
     pub kind: String,
     pub digest: String,
     #[serde(skip)]
@@ -62,8 +66,7 @@ pub struct ProjectAsset {
 const SELECT: &str = "SELECT a.asset_id,a.project_id,a.name,a.kind,a.digest,a.identity,
     a.file_count,a.logical_bytes,a.allocated_bytes,a.created_at,
     (SELECT count(*) FROM workspace_assets w WHERE w.asset_id=a.asset_id),
-    (SELECT count(*) FROM snapshot_assets s WHERE s.asset_id=a.asset_id)
-    FROM project_assets a";
+    (SELECT count(*) FROM snapshot_assets s WHERE s.asset_id=a.asset_id)";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectAsset> {
     Ok(ProjectAsset {
@@ -79,13 +82,69 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectAsset> {
         created_at: r.get(9)?,
         workspace_count: r.get(10)?,
         snapshot_count: r.get(11)?,
+        display_name: r.get(12)?,
     })
 }
 
 impl MetaDb {
+    /// Optional catalog extension. Plain v5 registries need no upgrade or write
+    /// on open. Older hosts keep using project_assets.name and the same IDs.
+    fn asset_select(&self) -> Result<String, CasError> {
+        let has_titles: bool = self.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='asset_display_names')",
+            [], |r| r.get(0),
+        )?;
+        let source = if has_titles {
+            "COALESCE(t.display_name,a.name) FROM project_assets a
+             LEFT JOIN asset_display_names t ON t.asset_id=a.asset_id"
+        } else {
+            "a.name FROM project_assets a"
+        };
+        Ok(format!("{SELECT}, {source}"))
+    }
+
+    /// Only named assets need a row. Deleting the asset retires the title,
+    /// never the other way around. The project lock serializes user edits.
+    pub fn set_asset_display_name(
+        &self,
+        project: &str,
+        id: &str,
+        display_name: Option<&str>,
+    ) -> Result<(), CasError> {
+        let tx = self.write_transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS asset_display_names (
+                asset_id TEXT PRIMARY KEY REFERENCES project_assets(asset_id) ON DELETE CASCADE,
+                display_name TEXT NOT NULL CHECK(length(display_name)>0)
+             ) WITHOUT ROWID;",
+        )?;
+        let affected = if let Some(name) = display_name {
+            tx.execute(
+                "INSERT INTO asset_display_names(asset_id,display_name)
+                 SELECT asset_id,?3 FROM project_assets WHERE project_id=?1 AND asset_id=?2
+                 ON CONFLICT(asset_id) DO UPDATE SET display_name=excluded.display_name",
+                params![project, id, name],
+            )?
+        } else {
+            tx.execute(
+                "DELETE FROM asset_display_names WHERE asset_id=?2
+                 AND EXISTS (SELECT 1 FROM project_assets WHERE project_id=?1 AND asset_id=?2)",
+                [project, id],
+            )?
+        };
+        if affected != 1 {
+            return Err(CasError::NotFound(format!(
+                "asset {id} in project {project}"
+            )));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     fn assets_matching(&self, filter: &str, key: &str) -> Result<Vec<ProjectAsset>, CasError> {
         let mut stmt = self.connection().prepare(&format!(
-            "{SELECT} WHERE {filter} ORDER BY a.name,a.asset_id"
+            "{} WHERE {filter} ORDER BY a.name,a.asset_id",
+            self.asset_select()?
         ))?;
         let rows = stmt.query_map([key], row)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -120,7 +179,11 @@ impl MetaDb {
     pub fn get_asset(&self, id: &str) -> Result<Option<ProjectAsset>, CasError> {
         Ok(self
             .connection()
-            .query_row(&format!("{SELECT} WHERE a.asset_id=?1"), [id], row)
+            .query_row(
+                &format!("{} WHERE a.asset_id=?1", self.asset_select()?),
+                [id],
+                row,
+            )
             .optional()?)
     }
     pub fn insert_asset(&self, a: &ProjectAsset) -> Result<(), CasError> {

@@ -711,6 +711,18 @@ pub enum AssetCommand {
         #[arg(long, required_unless_present = "ws", conflicts_with = "ws")] project: Option<String>,
         #[arg(long, required_unless_present = "project")] ws: Option<String>,
     },
+    /// Edit the catalog title only. The mount name and all references are unchanged.
+    #[command(visible_alias = "rename")]
+    SetDisplayName {
+        #[arg(long)] project: String,
+        asset_id: String,
+        /// Human-readable title. Use --reset to show the original name again.
+        #[arg(long, required_unless_present = "reset", conflicts_with = "reset")]
+        display_name: Option<String>,
+        #[arg(long)] reset: bool,
+        /// Refuse an edit based on a stale display name.
+        #[arg(long)] if_current: Option<String>,
+    },
     /// Mount under inputs/<asset name> in one active workspace.
     Mount {
         #[arg(long)] ws: String,

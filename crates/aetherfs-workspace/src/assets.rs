@@ -203,6 +203,47 @@ impl WorkspaceManager {
         Ok(self.store.db().project_assets(project)?)
     }
 
+    /// Edit only the catalog. Display names are not filesystem components:
+    /// punctuation and repeated titles are valid, and no mount is touched.
+    pub fn set_asset_display_name(
+        &self,
+        project: &str,
+        id: &str,
+        display_name: Option<&str>,
+        expected: Option<&str>,
+    ) -> Result<ProjectAsset, WorkspaceError> {
+        let _maintenance = self.home().maintenance_guard(false)?;
+        let _guard = self.asset_lock(project)?;
+        let current = self.asset(project, id)?;
+        let title = match display_name {
+            None => current.name.as_str(),
+            Some(value) => {
+                let trimmed = value.trim();
+                if trimmed.is_empty() || trimmed.chars().count() > 256
+                    || value.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                {
+                    return Err(WorkspaceError::UsageError(
+                        "Use a non-empty, single-line display name of at most 256 characters".into(),
+                    ));
+                }
+                trimmed
+            }
+        };
+        if current.display_name == title {
+            return Ok(current);
+        }
+        if expected.is_some_and(|old| old != current.display_name) {
+            return Err(refusal(
+                "ASSET_DISPLAY_NAME_CHANGED",
+                "Another editor changed this asset's display name",
+                "Refresh the project library and review its current title before saving.",
+            ));
+        }
+        let custom = (title != current.name).then_some(title);
+        self.store.db().set_asset_display_name(project, id, custom)?;
+        self.asset(project, id)
+    }
+
     fn asset(&self, project: &str, id: &str) -> Result<ProjectAsset, WorkspaceError> {
         self.store
             .db()
@@ -365,6 +406,7 @@ impl WorkspaceManager {
                 project_id: project.into(),
                 asset_id: format!("asset-{}", random_hex(12)),
                 name: name.into(),
+                display_name: name.into(),
                 kind: if meta.is_dir() {
                     "directory".into()
                 } else {

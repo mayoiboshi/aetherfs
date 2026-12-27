@@ -3364,3 +3364,76 @@ async fn duplicate_and_revoked_delivery_endpoints_preserve_history() {
     assert_eq!(mgr.delivery_list(Some(&fx.ws_id)).unwrap().len(),1);
     assert!(mgr.delivery_show(&id).unwrap().delivery.is_revoked());
 }
+
+#[tokio::test]
+async fn asset_display_name_edit_is_scoped_and_rejects_stale_requests() {
+    let (_guard, fx) = setup_fixture().await;
+    let srv = start_server(fx.home.clone(), None).await;
+    let p = bearer_post(
+        srv.addr,
+        "/api/projects",
+        &srv.token,
+        &json!({"name":"Asset title test", "create_default_workspace":true}),
+    )
+    .await
+    .json();
+    let project = p["project"]["project_id"].as_str().unwrap();
+    let ws = p["project"]["default_ws_id"].as_str().unwrap();
+    let path = format!("/api/projects/{project}/assets");
+    let source = fx.home.root().parent().unwrap().join("input.txt");
+    fs::write(&source, b"test file").unwrap();
+    let data = bearer_post(srv.addr, &path, &srv.token, &json!({"source_path":source})).await;
+    assert_eq!(data.status, 200, "{}", data.text());
+    let id = data.json()["asset_id"].as_str().unwrap().to_owned();
+    let endpoint = format!("{path}/{id}/display-name");
+    let create = bearer_post(
+        srv.addr,
+        &format!("/api/workspaces/{ws}/assets/{id}/mount"),
+        &srv.token,
+        &json!({}),
+    )
+    .await;
+    assert_eq!(create.status, 200);
+    let title = "日本語 / 画集 <5> & Friends";
+    let body = json!({"display_name":title, "expected_display_name":"input.txt"});
+    let reply = bearer_post(srv.addr, &endpoint, &srv.token, &body).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    assert_eq!(reply.json()["asset"]["display_name"], title);
+    assert_eq!(reply.json()["mount_path"], "inputs/input.txt");
+    assert_eq!(
+        reply.json()["asset"]["digest"],
+        data.json()["asset"]["digest"]
+    );
+    for invalid in [
+        json!({}),
+        json!({"display_name":"  "}),
+        json!({"display_name":"A","reset":true}),
+    ] {
+        assert_eq!(
+            bearer_post(srv.addr, &endpoint, &srv.token, &invalid)
+                .await
+                .status,
+            400
+        );
+    }
+    let stale = bearer_post(
+        srv.addr,
+        &endpoint,
+        &srv.token,
+        &json!({"reset":true,"expected_display_name":"input.txt"}),
+    )
+    .await;
+    assert_eq!(stale.status, 409);
+    assert_eq!(stale.json()["code"], "ASSET_DISPLAY_NAME_CHANGED");
+    let reads = bearer_get(
+        srv.addr,
+        &format!("/api/workspaces/{ws}/assets"),
+        &srv.token,
+    )
+    .await
+    .json();
+    assert_eq!(reads["assets"][0]["display_name"], title);
+    assert_eq!(reads["assets"][0]["name"], "input.txt");
+    let restored = bearer_post(srv.addr, &endpoint, &srv.token, &json!({"reset":true})).await;
+    assert_eq!(restored.json()["asset"]["display_name"], "input.txt");
+}

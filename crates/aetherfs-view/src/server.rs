@@ -160,6 +160,7 @@ fn build_router(home: AetherHome, token: String) -> Router {
         .route("/projects/{id}/assets",get(crate::assets::library).post(crate::assets::import))
         .route("/projects/{id}/assets/{asset}",axum::routing::delete(crate::assets::remove))
         .route("/projects/{id}/assets/{asset}/verify",post(crate::assets::verify))
+        .route("/projects/{id}/assets/{asset}/display-name", post(crate::assets::set_display_name))
         .route("/workspaces/{id}/assets",get(crate::assets::mounts))
         .route("/workspaces/{id}/assets/{asset}/mount",post(crate::assets::mount))
         .route("/workspaces/{id}/assets/{asset}/unmount",post(crate::assets::unmount))

@@ -34,6 +34,7 @@ afs ui --port 0 --open
 ```sh
 afs asset import --project "$PROJECT" ./SampleGame --name SampleGame --json
 afs asset list --project "$PROJECT"
+afs asset set-display-name --project "$PROJECT" "$ASSET" --display-name "示例游戏 / Mac 版"
 afs asset mount --ws "$ANALYSIS_WS" "$ASSET"
 afs asset mount --ws "$PORT_WS" "$ASSET"
 afs asset list --ws "$PORT_WS"
@@ -42,6 +43,8 @@ afs checkpoint --ws "$PORT_WS" -m "确认输入版本" --json
 afs asset unmount --ws "$ANALYSIS_WS" "$ASSET"
 ```
 
+- 在「素材 → 项目素材库」或项目设置的素材库中，点击素材名称旁的铅笔可编辑显示名称。按回车保存，按 Esc 取消。选择「恢复原名」后保存，或执行 `afs asset set-display-name --project "$PROJECT" "$ASSET" --reset`。
+- `display_name` 是整个项目共用的显示名称，未设置时等于 `name`。允许重名、标点和斜杠，限单行 1 至 256 个字符。文件路径始终用 `inputs/<name>`。编辑显示名称不会扫描或复制内容，也不会改变素材 ID、摘要、挂载和存档。历史页面按引用显示素材的当前名称。
 - 每次显式导入会读取一次文件内容。同项目内容一致时沿用已有 ID 和名称，不同版本请使用不同名称。支持单个文件、自包含目录及目录内有效的相对链接。来源保持原样，同卷用 APFS 克隆，跨卷复制一份。
 - 工作区的 `inputs/SampleGame` 是到项目库的只读链接。不会覆盖同名本区文件。托管写者运行时禁止调整挂载。Agent 可从 `afs context --json` 的 `mounted_assets` 读取名称、编号和摘要。临时输出写入 `scratch/`，成果写入 `artifacts/`。
 - 检查点的 `asset_ids` 和入口记录保存引用，不遍历挂载目录，不将游戏字节写入 CAS。回滚、分叉和复水会恢复当时的挂载，带引用的快照限同一项目使用。新建普通工作区从空挂载列表开始。根 Git 仓库的候选交付排除共享入口，手动暂存时会拒绝定稿。

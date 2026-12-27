@@ -701,7 +701,7 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                     fmt_opt_u64(sa.cow_shared_bytes),
                 );
                 for asset in &detail.mounted_assets {
-                    human.push_str(&format!("  shared input: inputs/{} ({}, read-only)\n",asset.name,asset.asset_id));
+                    human.push_str(&format!("  shared input: inputs/{} ({}, read-only) · {}\n",asset.name,asset.asset_id,asset.display_name));
                 }
                 for w in &detail.health.warnings {
                     human.push_str(&format!("  warning: {w}\n"));
@@ -1738,7 +1738,7 @@ fn format_context_human(ctx: &WorkspaceContext) -> String {
         ctx.inherited_changes.len()
     ));
     for asset in &ctx.mounted_assets {
-        s.push_str(&format!("  read-only: inputs/{} ({}, {} files)\n",asset.name,asset.asset_id,asset.file_count));
+        s.push_str(&format!("  read-only: inputs/{} ({}, {} files) · {}\n",asset.name,asset.asset_id,asset.file_count,asset.display_name));
     }
     if let Some(snap) = &ctx.latest_checkpoint {
         s.push_str(&format!("  latest_checkpoint: {} ({})\n", snap.snap_id, snap.created_at));

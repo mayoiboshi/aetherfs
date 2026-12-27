@@ -113,7 +113,7 @@ function renderHistoryTab() {
           '<div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);flex-wrap:wrap">' +
             (version ? `<button class="link-btn ds-history-link" data-view-delivery="${esc(version.delivery_id)}" title="${L("查看交付详情","View delivery")}">${deliveryMark(deliveryStage(version))}${icon("arrowRight",12)}</button>` : "") +
             shaChip(s.snap_id, shortSha(String(s.snap_id).replace(/^snap-/, ""))) +
-            (meta?.asset_ids?.length ? '<span title="' + esc(meta.asset_ids.map(id => (state.detailResp.project_assets||[]).find(a=>a.asset_id===id)?.name || id).join(", ")) + '">' + icon("lock",12) + ' ' + esc(L(meta.asset_ids.length+" 份共享素材",assetUnits(meta.asset_ids.length,"shared asset"))) + '</span>' : "") +
+            (meta?.asset_ids?.length ? '<span title="' + esc(meta.asset_ids.map(id => assetTitle((state.detailResp.project_assets||[]).find(a=>a.asset_id===id)) || id).join(", ")) + '">' + icon("lock",12) + ' ' + esc(L(meta.asset_ids.length+" 份共享素材",assetUnits(meta.asset_ids.length,"shared asset"))) + '</span>' : "") +
             '<span class="num">' + esc(fmtDate(s.created_at)) + "</span><span>·</span><span>" + esc(L(s.file_count + " 个文件", s.file_count + " files")) + "</span>" +
           "</div>" +
         "</div>" +

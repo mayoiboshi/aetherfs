@@ -56,6 +56,28 @@ function assetForm(v) {
 
 function assetUnits(n, unit) { return n+" "+unit+(n===1?"":"s"); }
 
+// Only name is a path component. A title can be duplicated or contain slashes.
+function assetTitle(asset) { return asset?.display_name || asset?.name || ""; }
+
+function assetNameEditor(a, ui) {
+  const edit = ui.editName;
+  const canReset = edit.original !== a.name || edit.text !== a.name;
+  return `<div class="asset-name-editor">
+    <label>${L("显示名称","Display name")}
+      <input class="input" data-asset-title dir="auto" value="${esc(edit.text)}" autocomplete="off"
+        ${ui.assetBusy?"disabled":""} ${edit.error?'aria-invalid="true"':""}>
+    </label>
+    <p>${L("所有工作区都会显示新名称。挂载路径保持为","The new name appears in every workspace. The mount stays at")}
+      <code>inputs/${esc(a.name)}</code></p>
+    ${edit.error ? `<div class="field-error" role="alert">${esc(edit.error)}</div>` : ""}
+    <div class="asset-tools">
+      <button type="button" class="link-btn" data-lib="reset-name" ${!canReset || ui.assetBusy?"disabled":""}>${L("恢复原名","Use original name")}</button>
+      <button type="button" class="btn btn-sm" data-lib="cancel-name" ${ui.assetBusy?"disabled":""}>${esc(t("cancel"))}</button>
+      <button type="button" class="btn btn-sm btn-primary" data-lib="save-name" ${ui.assetBusy?"disabled":""}>${ui.assetBusy?L("保存中…","Saving…"):L("保存","Save")}</button>
+    </div>
+  </div>`;
+}
+
 function renderLibrary(v) {
   const {ui,assets,ws} = v;
   const busy = ui.assetBusy;
@@ -66,28 +88,38 @@ function renderLibrary(v) {
     <header class="asset-heading">
       <div><h2>${L("项目素材库","Project Library")}</h2>
       <p>${L("每份素材只导入一次。挂载后可在 inputs/ 中只读访问，存档只记录引用。","Import once. Mount read-only under inputs/. Checkpoints keep references only.")}</p></div>
-      ${ui.draft ? "" : `<button class="btn btn-primary" data-lib="new" ${busy?"disabled":""}>${icon("plus",14)} ${L("导入素材","Import Asset")}</button>`}
+      ${ui.draft ? "" : `<button class="btn btn-primary" data-lib="new" ${busy || ui.editName?"disabled":""}>${icon("plus",14)} ${L("导入素材","Import Asset")}</button>`}
     </header>
     ${assetForm(v)}
     ${ws && !v.editable ? `<p class="muted">${L("请在工作区处于活动状态且托管会话结束后调整挂载。","Change mounts when the workspace is active and its managed session has ended.")}</p>`:""}
     ${items.length ? `<ul class="asset-list">${items.map(a=>{
       const id=a.asset_id, on=mounted.has(id), used=a.workspace_count+a.snapshot_count>0;
-      const disabled = busy || !v.editable;
+      const disabled = busy || ui.editName || !v.editable;
+      const title = assetTitle(a);
+      const editLabel = L("编辑显示名称","Edit display name");
       const counts=L(a.workspace_count+" 个工作区 · "+a.snapshot_count+" 个存档",assetUnits(a.workspace_count,"workspace")+" · "+assetUnits(a.snapshot_count,"checkpoint"));
       return `<li data-asset-id="${esc(id)}">
         <div class="asset-item">
           <span class="asset-symbol">${icon(a.kind==="directory"?"folder":"file",27)}</span>
           <div class="asset-description">
-            <strong>${esc(a.name)}</strong>
+            ${ui.editName?.id === id ? assetNameEditor(a, ui) : `
+            <div class="asset-title">
+              <strong dir="auto">${esc(title)}</strong>
+              <button type="button" class="icon-btn" data-lib="edit-name"
+                title="${editLabel}" aria-label="${esc(editLabel+" · "+title)}"
+                ${busy || ui.editName || ui.draft?"disabled":""}>${icon("pencil",14)}</button>
+            </div>
             <span>${fmtBytes(a.logical_bytes)} · ${L(a.file_count+" 个文件",assetUnits(a.file_count,"file"))} · ${counts}</span>
             ${on ? `<div class="asset-path">${icon("lock",12)} <code>inputs/${esc(a.name)}</code>
               <button class="link-btn" data-copy-path="${esc(v.work+'/inputs/'+a.name)}">${icon("copy",12)} ${esc(t("copyPath"))}</button>
-              <button class="link-btn" data-lib="reveal" ${busy?"disabled":""}>${esc(t("openInFinder"))}</button></div>`:""}
+              <button class="link-btn" data-lib="reveal" ${busy || ui.editName?"disabled":""}>${esc(t("openInFinder"))}</button></div>`:
+              title !== a.name ? `<div class="asset-path">${L("挂载名","Mount name")} <code>${esc(a.name)}</code></div>`:""}
+            `}
           </div>
-          <div class="asset-tools">
+          ${ui.editName?.id === id ? "" : `<div class="asset-tools">
             ${ws ? `<button class="btn btn-sm" data-lib="${on?"unmount":"mount"}" ${disabled?"disabled":""} title="${on?L("仅移除本区入口，保留素材和存档","Detach here only. Keep the asset and checkpoints."):L("在本区 inputs/ 中添加只读入口","Add a read-only link in inputs/")}">${busy===id ? L("处理中…","Working…"):on ? L("卸载","Unmount"):L("挂载到本区","Mount Here")}</button>`:""}
-            <button class="icon-btn" data-lib="more" aria-expanded="${ui.more===id}" aria-label="${esc(L("管理素材 ","Manage ")+a.name)}">${icon("more",16)}</button>
-          </div>
+            <button class="icon-btn" data-lib="more" aria-expanded="${ui.more===id}" aria-label="${esc(L("管理素材 ","Manage ")+title)}" ${busy || ui.editName?"disabled":""}>${icon("more",16)}</button>
+          </div>`}
         </div>
         ${ui.more===id ? `<div class="asset-info">
           <code>${esc(id)} · BLAKE3 ${esc(a.digest)}</code>
@@ -108,6 +140,20 @@ function renderLibrary(v) {
 }
 
 document.addEventListener("input", e => {
+  if (e.target.matches?.("[data-asset-title]")) {
+    const edit = assetView(!!e.target.closest(".modal-card"))?.ui.editName;
+    if (!edit || edit.id !== e.target.closest("[data-asset-id]")?.dataset.assetId) return;
+    edit.text = e.target.value;
+    const editor = e.target.closest(".asset-name-editor");
+    if (edit.error) {
+      edit.error = "";
+      e.target.removeAttribute("aria-invalid");
+      editor.querySelector(".field-error")?.remove();
+    }
+    editor.querySelector('[data-lib="reset-name"]').disabled =
+      edit.original === edit.name && edit.text === edit.name;
+    return;
+  }
   if (!["libName","libSource","libMount"].includes(e.target.id)) return;
   const draft = assetView(!!e.target.closest(".modal-card"))?.ui.draft;
   if (!draft) return;
@@ -124,6 +170,46 @@ async function libraryClick(btn) {
     state.inputsView === ui && loadedWorkspace(ws) && state.detailResp.detail.workspace.project_id === pid;
   const redraw = () => { if (current()) modal ? renderModal() : render(); };
   if (ui.assetBusy || btn.disabled) return;
+  const row = v.assets.find(a=>a.asset_id===id);
+  const focusName = (input) => {
+    if (!current()) return;
+    const container = document.getElementById(modal ? "modalRoot" : "appView");
+    const item = Array.from(container.querySelectorAll("[data-asset-id]")).find(el=>el.dataset.assetId===id);
+    const el = item?.querySelector(input ? "[data-asset-title]" : '[data-lib="edit-name"]');
+    el?.focus();
+    if (input) el?.select();
+  };
+  if (op === "edit-name" && row) {
+    ui.more = ui.remove = null;
+    ui.editName = { id, name:row.name, original:assetTitle(row), text:assetTitle(row) };
+    redraw();
+    focusName(true);
+    return;
+  }
+  if (op === "cancel-name" && ui.editName?.id === id) {
+    ui.editName = null;
+    redraw();
+    focusName(false);
+    return;
+  }
+  if (op === "reset-name" && row && ui.editName?.id === id) {
+    ui.editName.text = row.name;
+    ui.editName.error = "";
+    redraw();
+    focusName(true);
+    return;
+  }
+  const editing = op === "save-name";
+  if (editing) {
+    if (!row || ui.editName?.id !== id) return;
+    const name = ui.editName.text.trim();
+    if (!name || [...name].length > 256 || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(name)) {
+      ui.editName.error = L("请输入 1 至 256 个字符的单行名称。","Enter a single line of 1–256 characters.");
+      redraw();
+      focusName(true);
+      return;
+    }
+  }
   if (op === "manage" || op === "back") {
     if (op === "manage") syncModalFromDom();
     ui.library = op === "manage";
@@ -156,7 +242,18 @@ async function libraryClick(btn) {
     ui.assetBusy = id || op;
     if (draft) draft.error = "";
     redraw();
-    if (op === "folder" || op === "file") {
+    if (editing) {
+      const edit = ui.editName;
+      const title = edit.text.trim();
+      const body = title === row.name ? {reset:true} : {display_name:title};
+      const res = await apiPost(project+"/"+encodeURIComponent(id)+"/display-name",
+        {...body, expected_display_name:edit.original});
+      if (res.asset?.asset_id !== id || res.asset.name !== row.name || res.project_id !== pid) throw new Error(t("loadFailed"));
+      changed = true;
+      ui.editName = null;
+      Object.assign(row, res.asset);
+      toast(L("显示名称已保存，挂载路径不变","Display name saved. Mount path unchanged."), "success");
+    } else if (op === "folder" || op === "file") {
       const r = await apiPost(op === "folder" ? "/api/pick-directory" : "/api/pick-files",
         {prompt:L("选择一份项目共享素材","Choose one shared asset")});
       if (!current() || !r || r.cancelled) return;
@@ -194,7 +291,13 @@ async function libraryClick(btn) {
       }
     }
   } catch (err) {
-    if (current() && draft && !id) draft.error=localizeError(err);
+    if (editing && current() && ui.editName?.id === id) {
+      if (err.data?.code === "ASSET_DISPLAY_NAME_CHANGED") {
+        ui.editName = null;
+        changed = true;
+        toast(localizeError(err),"error");
+      } else ui.editName.error = localizeError(err);
+    } else if (current() && draft && !id) draft.error=localizeError(err);
     else toast(localizeError(err),"error");
   } finally {
     if (changed) {
@@ -206,5 +309,6 @@ async function libraryClick(btn) {
     ui.assetBusy=null;
     if (changed) render();
     if (modal || !changed) redraw();
+    if (editing) focusName(!!ui.editName);
   }
 }

@@ -567,6 +567,8 @@ function localizeError(err) {
     ASSET_IN_USE: "仍有工作区或存档引用这份素材，无法删除。",
     ASSET_MOUNT_CONFLICT: "挂载路径已被占用或发生变化。请先检查 inputs/ 中的同名文件。",
     ASSET_MOUNT_CHANGED: "挂载入口已被改动，请卸载后重新挂载。",
+    ASSET_DISPLAY_NAME_CHANGED: "其他窗口已修改显示名称。请核对新名称后再保存。",
+    INVALID_DISPLAY_NAME: "请输入显示名称或选择恢复原名。",
     ASSET_NAME_TAKEN: "素材库已有同名的其他内容，请更换挂载名称。",
     ASSET_CHANGED: "素材内容发生变化，请检查项目素材库。",
     ASSET_UNAVAILABLE: "素材丢失、被替换或权限异常，请检查项目素材库。",
@@ -616,6 +618,8 @@ function localizeError(err) {
     ASSET_IN_USE: "A workspace or checkpoint still references this asset.",
     ASSET_MOUNT_CONFLICT: "The mount path is occupied or has changed. Check inputs/ first.",
     ASSET_MOUNT_CHANGED: "The mount link changed. Unmount and mount it again.",
+    ASSET_DISPLAY_NAME_CHANGED: "The display name changed in another window. Review the updated name before saving.",
+    INVALID_DISPLAY_NAME: "Enter a display name or choose Reset.",
     ASSET_NAME_TAKEN: "A different asset has this name. Choose another mount name.",
     ASSET_CHANGED: "Asset contents changed. Check the project library.",
     ASSET_UNAVAILABLE: "Asset missing, replaced or no longer read-only. Check the library.",
@@ -3220,6 +3224,16 @@ document.addEventListener("click", async ev => {
 });
 
 document.addEventListener("keydown", ev => {
+  if (ev.target?.closest?.(".asset-name-editor") && (ev.key === "Escape" ||
+      (ev.key === "Enter" && ev.target.matches("[data-asset-title]")))) {
+    if (!ev.isComposing && ev.keyCode !== 229) {
+      ev.preventDefault();
+      ev.target.closest(".asset-name-editor").querySelector(
+        ev.key === "Escape" ? '[data-lib="cancel-name"]' : '[data-lib="save-name"]'
+      )?.click();
+    }
+    return;
+  }
   if (state.briefDrawerOpen && !state.modal) {
     const drawer = document.getElementById("briefDrawer");
     if (ev.key === "Escape") {

@@ -29,6 +29,19 @@
 .asset-symbol,.asset-empty>svg {color:var(--accent)}
 .asset-description {flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
 .asset-description strong {display:block;font-size:14px;font-weight:590}
+.asset-title {display:flex;gap:5px;align-items:center;min-width:0}
+.asset-title strong {min-width:0;line-height:1.45}
+.asset-title .icon-btn {flex:none;width:25px;height:25px;color:var(--muted)}
+.asset-title .icon-btn:hover,.asset-title .icon-btn:focus-visible {color:var(--accent-text)}
+.asset-name-editor {max-width:620px;min-width:0}
+.asset-name-editor label {display:grid;gap:6px;font-size:12.5px;font-weight:550}
+.asset-name-editor .input {width:100%;min-width:0;font-size:14px}
+.asset-name-editor p {margin:7px 0 12px;color:var(--muted);font-size:12px;line-height:1.55}
+.asset-name-editor code {font-size:12px;overflow-wrap:anywhere}
+.asset-name-editor .asset-tools {justify-content:flex-end;gap:8px}
+.asset-name-editor .link-btn {margin-right:auto;font-size:12px}
+.asset-name-editor .field-error {margin:5px 0 10px}
+.asset-name-editor .link-btn:disabled {opacity:.45;cursor:default}
 .asset-description>span {display:block;margin-top:2px;font-variant-numeric:tabular-nums}
 .asset-path {flex-wrap:wrap;gap:5px;color:var(--muted);font-size:12px;margin-top:5px}
 .asset-path code,.asset-info code {font:12px/1.6 var(--font-mono);overflow-wrap:anywhere}

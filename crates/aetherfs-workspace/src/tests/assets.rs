@@ -487,3 +487,177 @@ fn cloned_backup_requires_explicit_verified_rebind_and_preserves_snapshots() {
     m.workspace_delete(ws, true).unwrap();
     m.delete_project_asset(&p, &a.asset_id).unwrap();
 }
+
+#[test]
+fn catalog_title_survives_reopen_without_touching_mounts_or_checkpoints() {
+    let (tmp, home, mgr) = setup();
+    let pid = project(&mgr, "Collection");
+    let t = task(&mgr, &pid);
+    let w = &t.workspace.ws_id;
+    let original = "sample-05";
+    let source = game(tmp.path());
+    let (a, _) = mgr
+        .import_project_asset(&pid, &source, Some(original))
+        .unwrap();
+    let id = &a.asset_id;
+    let path = mgr.asset_path(&a).unwrap();
+    let root_inode = path.symlink_metadata().unwrap().ino();
+    let link = t.paths.work.join("inputs").join(original);
+    assert_eq!(a.display_name, original);
+    mgr.mount_asset(w, id).unwrap();
+    let link_inode = link.symlink_metadata().unwrap().ino();
+    let child = path.join("Data");
+    let file = child.join("package.dat");
+    let inode = file.metadata().unwrap().ino();
+    let checkpoints: Vec<_> = (0..7)
+        .map(|_| mgr.checkpoint(w, None).unwrap().snapshot)
+        .collect();
+    let history = mgr.store().db().asset_history(w).unwrap();
+    let info = mgr.get_workspace(w).unwrap();
+    let mut expected = mgr.list_project_assets(&pid).unwrap().remove(0);
+    let title = "日本語 / 示例：『星の旅』 & <五>";
+    expected.display_name = title.to_owned();
+    // Renaming must not inventory the asset, even on the first edit of a v5 library.
+    fs::set_permissions(&child, fs::Permissions::from_mode(0)).unwrap();
+    assert!(fs::read_dir(&child).is_err());
+    assert_eq!(
+        mgr.set_asset_display_name(&pid, id, Some(title), Some(original))
+            .unwrap(),
+        expected
+    );
+    assert_eq!(
+        mgr.set_asset_display_name(&pid, id, Some(title), Some(title))
+            .unwrap(),
+        expected
+    );
+    drop(mgr);
+
+    let mgr = WorkspaceManager::open(home).unwrap();
+    let db = mgr.store().db();
+    assert_eq!(mgr.workspace_assets(w).unwrap(), vec![expected.clone()]);
+    assert_eq!(
+        mgr.project_show(&pid).unwrap().assets,
+        vec![expected.clone()]
+    );
+    assert_eq!(mgr.get_workspace(w).unwrap(), info);
+    assert_eq!(db.list_snapshots_for_workspace(w).unwrap(), checkpoints);
+    assert_eq!(db.asset_history(w).unwrap(), history);
+    for snap in &checkpoints {
+        let mounted = db.snapshot_assets(&snap.snap_id).unwrap();
+        assert_eq!(mounted, vec![expected.clone()]);
+        let entry = db
+            .get_snapshot_entry(&snap.snap_id, "work", "inputs/sample-05")
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.symlink_target.as_deref(), path.to_str());
+    }
+    assert_eq!(link.symlink_metadata().unwrap().ino(), link_inode);
+    assert_eq!(link.read_link().unwrap(), path);
+    assert_eq!(path.symlink_metadata().unwrap().ino(), root_inode);
+    assert_eq!(expected.snapshot_count, 7);
+    fs::set_permissions(&child, fs::Permissions::from_mode(0o500)).unwrap();
+    assert_eq!(file.metadata().unwrap().ino(), inode);
+    assert_eq!(mgr.verify_project_asset(&pid, id).unwrap().digest, a.digest);
+
+    let fork = mgr
+        .fork(&checkpoints[2].snap_id, None, BTreeMap::new())
+        .unwrap();
+    assert_eq!(
+        fork.paths
+            .work
+            .join("inputs/sample-05")
+            .read_link()
+            .unwrap(),
+        path
+    );
+    mgr.unmount_asset(w, id).unwrap();
+    mgr.rollback(w, &checkpoints[0].snap_id).unwrap();
+    assert_eq!(link.read_link().unwrap(), path);
+    assert_eq!(mgr.workspace_assets(w).unwrap()[0].display_name, title);
+    let (_, reused) = mgr
+        .import_project_asset(&pid, &source, Some("alias"))
+        .unwrap();
+    assert!(reused);
+    assert_eq!(mgr.list_project_assets(&pid).unwrap().len(), 1);
+    assert_eq!(
+        mgr.list_project_assets(&pid).unwrap()[0].display_name,
+        title
+    );
+    mgr.set_asset_display_name(&pid, id, None, Some(title))
+        .unwrap();
+    assert_eq!(
+        mgr.workspace_assets(&fork.workspace.ws_id).unwrap()[0].display_name,
+        original
+    );
+    assert_eq!(link.read_link().unwrap(), path);
+}
+
+#[test]
+fn display_name_is_scoped_by_asset_id_and_never_becomes_a_path() {
+    let (tmp, _, mgr) = setup();
+    let p = project(&mgr, "Files");
+    let other = project(&mgr, "Other");
+    let src = tmp.path().join("file");
+    fs::write(&src, "1").unwrap();
+    let (a, _) = mgr.import_project_asset(&p, &src, Some("One")).unwrap();
+    fs::write(&src, "2").unwrap();
+    let (b, _) = mgr.import_project_asset(&p, &src, Some("Two")).unwrap();
+    let name = "../two / file: <html> 'quoted' 一";
+    let id = &a.asset_id;
+    let set = |title: &str| mgr.set_asset_display_name(&p, id, Some(title), None);
+    assert_eq!(
+        mgr.set_asset_display_name(&other, id, Some(name), None)
+            .unwrap_err()
+            .error_code(),
+        "NOT_FOUND"
+    );
+    for title in [
+        "",
+        "   ",
+        "bad\nname",
+        "bad\0name",
+        "bad\u{2028}name",
+        &"猫".repeat(257),
+    ] {
+        assert_eq!(set(title).unwrap_err().error_code(), "USAGE_ERROR");
+    }
+    assert_eq!(set(&format!(" {name} ")).unwrap().display_name, name);
+    assert_eq!(
+        mgr.set_asset_display_name(&p, id, Some("Replacement"), Some("One"))
+            .unwrap_err()
+            .error_code(),
+        "ASSET_DISPLAY_NAME_CHANGED"
+    );
+    assert_eq!(
+        mgr.set_asset_display_name(&p, &b.asset_id, Some(name), None)
+            .unwrap()
+            .display_name,
+        name
+    );
+    let t = task(&mgr, &p);
+    for asset in [&a, &b] {
+        assert_eq!(
+            mgr.mount_asset(&t.workspace.ws_id, &asset.asset_id)
+                .unwrap()
+                .display_name,
+            name
+        );
+        assert!(t.paths.work.join("inputs").join(&asset.name).is_symlink());
+    }
+    assert_eq!(
+        fs::read_dir(t.paths.work.join("inputs")).unwrap().count(),
+        2
+    );
+    mgr.unmount_asset(&t.workspace.ws_id, id).unwrap();
+    mgr.delete_project_asset(&p, id).unwrap();
+    let count: i64 = mgr
+        .store()
+        .db()
+        .connection()
+        .query_row("SELECT count(*) FROM asset_display_names", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+    let kept = mgr.list_project_assets(&p).unwrap();
+    assert_eq!(kept[0].name, "Two");
+    assert_eq!(kept[0].display_name, name);
+}
