@@ -8,6 +8,7 @@ mod capture;
 mod code_view;
 mod diff;
 mod delivery;
+mod delivery_lifecycle;
 mod delivery_apply;
 mod delivery_code_view;
 mod delete;

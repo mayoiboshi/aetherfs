@@ -247,8 +247,11 @@ impl WorkspaceManager {
         req: DeliveryApplyDryRunRequest,
     ) -> Result<DeliveryApplyPlanReport, WorkspaceError> {
         validate_component(&req.delivery_id, "delivery_id")?;
+        let record = self.delivery_record(&req.delivery_id)?;
+        let _lease = self.workspace_guard(&record.ws_id, false)?;
+        // Re-read under the lease. Revocation may have won the race.
         let detail = self.delivery_show(&req.delivery_id)?;
-        let _lease = self.workspace_guard(&detail.delivery.ws_id, false)?;
+        self.require_active_delivery(&detail.delivery)?;
 
         if let Some(target_dir) = req.target_dir {
             self.preview_directory_delivery(&detail, absolute_destination(&target_dir)?)
@@ -604,6 +607,7 @@ impl WorkspaceManager {
         }
         let _lease = self.workspace_guard(&plan.ws_id, false)?;
         let detail = self.delivery_show(delivery_id)?;
+        self.require_active_delivery(&detail.delivery)?;
         let _targets = self.lock_apply_targets(&plan)?;
 
         // Re-read under the plan lock for idempotent concurrent confirms.

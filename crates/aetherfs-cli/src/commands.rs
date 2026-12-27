@@ -487,6 +487,14 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                 }
                 Ok(CommandOutput::ok(serde_json::to_value(&detail)?, human))
             }
+            DeliveryCommand::Revoke { delivery_id, ws } => {
+                let record = mgr.delivery_revoke(&delivery_id, ws.as_deref())?;
+                let human = format!(
+                    "Revoked {} in {}. Checkpoint {} retained. Previous previews cannot be applied.\n",
+                    record.delivery_id, record.ws_id, record.snapshot_id
+                );
+                Ok(CommandOutput::ok(json!({"delivery": record, "revoked": true}), human))
+            }
             DeliveryCommand::List(list) => {
                 let deliveries = mgr.delivery_list(list.ws.as_deref())?;
                 let human = if deliveries.is_empty() {
@@ -496,7 +504,7 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                     for d in &deliveries {
                         s.push_str(&format!(
                             "{}\t{}\t{}\t{}\t{}\n",
-                            d.delivery_id, d.ws_id, d.status, d.created_at, d.title
+                            d.delivery_id, d.ws_id, if d.is_revoked() { "revoked" } else { &d.status }, d.created_at, d.title
                         ));
                     }
                     s
@@ -512,7 +520,7 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                     "Delivery {} (title: {}, status: {})\n  ws_id:       {}\n  snapshot_id: {}\n  created_at:  {}\n",
                     detail.delivery.delivery_id,
                     detail.delivery.title,
-                    detail.delivery.status,
+                    if detail.delivery.is_revoked() { "revoked" } else { &detail.delivery.status },
                     detail.delivery.ws_id,
                     detail.delivery.snapshot_id,
                     detail.delivery.created_at,
@@ -534,7 +542,8 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                     ));
                 }
                 for p in &detail.plans {
-                    human.push_str(&format!("  plan {} [{}] mode={}\n", p.plan_id, p.status, p.mode));
+                    let status = if detail.delivery.is_revoked() && p.status == "planned" { "expired" } else { &p.status };
+                    human.push_str(&format!("  plan {} [{}] mode={}\n", p.plan_id, status, p.mode));
                 }
                 Ok(CommandOutput::ok(serde_json::to_value(&detail)?, human))
             }
@@ -1835,6 +1844,7 @@ fn route_managed_command(client: &HostClient, cmd: &Command) -> Result<CommandOu
                 }),
             ),
             crate::cli::DeliveryCommand::List(_) => Route::Refuse("delivery list"),
+            crate::cli::DeliveryCommand::Revoke { .. } => Route::Refuse("delivery revoke"),
             crate::cli::DeliveryCommand::Show(_) => Route::Refuse("delivery show"),
         },
         Command::Apply(_) => Route::Refuse("apply"),

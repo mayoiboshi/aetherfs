@@ -139,13 +139,7 @@ pub fn build_workspace_context(
         });
     }
 
-    let latest_delivery = mgr
-        .store()
-        .db()
-        .list_deliveries(Some(ws_id))?
-        .into_iter()
-        .filter(|d| d.status != "deleted" && d.status != "void")
-        .last();
+    let latest_delivery = db.latest_active_delivery(ws_id)?;
 
     Ok(WorkspaceContext {
         mounted_assets: db.workspace_assets(ws_id)?,

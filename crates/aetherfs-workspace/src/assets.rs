@@ -693,7 +693,7 @@ impl WorkspaceManager {
 }
 
 // A staged or committed link needs a human decision. Never rewrite the index.
-fn check_untracked(work: &Path, a: &ProjectAsset) -> Result<(), WorkspaceError> {
+pub(crate) fn check_untracked(work: &Path, a: &ProjectAsset) -> Result<(), WorkspaceError> {
     if !work.join(".git").exists() {
         return Ok(());
     }

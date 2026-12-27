@@ -80,7 +80,7 @@ function versionPreviewCardHtml() {
 function renderHistoryTab() {
   const d = state.detailResp.detail;
   const snaps = (d.snapshots || []).slice().reverse();
-  const frozen = new Map(sortedDeliveries().map(del=>[del.snapshot_id,del]));
+  const frozen = new Map(sortedDeliveries(true).map(del=>[del.snapshot_id,del]));
   const headId = d.workspace.head_snapshot_id;
   const health = d.health || {};
   const diffVisible = state.histDiffOpen || !!state.diffReport || !!state.diffError || state.diffLoading;

@@ -585,6 +585,14 @@ pub enum DeliveryCommand {
     List(DeliveryListArgs),
     /// Show an immutable delivery's frozen repos, artifacts, and apply plans.
     Show(DeliveryShowArgs),
+    /// Revoke an unapplied delivery and invalidate its previews. Keep its checkpoint and history.
+    Revoke {
+        #[arg(value_name = "DELIVERY_ID")]
+        delivery_id: String,
+        /// Require the delivery to belong to this workspace.
+        #[arg(long, value_name = "WORKSPACE_ID")]
+        ws: Option<String>,
+    },
 }
 
 #[derive(Debug, clap::Args)]

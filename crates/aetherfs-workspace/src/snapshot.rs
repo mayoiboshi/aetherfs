@@ -36,6 +36,17 @@ impl WorkspaceManager {
     pub(crate) fn checkpoint_inner(
         &self, ws_id: &str, message: Option<String>,
     ) -> Result<CheckpointResult, WorkspaceError> {
+        self.checkpoint_checked(ws_id, message, |_, _, _| Ok(()))
+    }
+
+    /// Inspect the exact verified manifest before recording a checkpoint.
+    /// This avoids a second scan of live files and a check-then-capture race.
+    pub(crate) fn checkpoint_checked(
+        &self,
+        ws_id: &str,
+        message: Option<String>,
+        check: impl FnOnce(&[SnapshotEntry], &[SnapshotEntry], Option<&str>) -> Result<(), WorkspaceError>,
+    ) -> Result<CheckpointResult, WorkspaceError> {
         // A run session may stay active, but each new checkpoint must observe its predecessor.
         validate_component(ws_id, "ws_id")?;
         let lock = self.home().workspaces_dir().join(format!(".{ws_id}.checkpoint.lock"));
@@ -139,13 +150,14 @@ impl WorkspaceManager {
         }
         self.validate_asset_entries(&mounts, &entries)?;
         self.check_live_assets(ws_id)?;
+        let owner = if shared_manifest { ws.head_snapshot_id.as_deref() } else { None };
+        check(&entries, &git, owner)?;
         // Hash, clone, fsync and verify before acquiring SQLite's single writer.
         // The workspace lease excludes GC until the transaction is durable.
         let db = self.store.db();
         let tx = db.snapshot_transaction()?;
         let write_start = std::time::Instant::now();
         db.insert_staged_blobs(pending.into_values())?;
-        let owner = if shared_manifest { ws.head_snapshot_id.as_deref() } else { None };
         db.commit_manifest(tx, &snap_rec, &entries, &git, Some(skip_scratch), owner)?;
         let write_lock_us = write_start.elapsed().as_micros() as u64;
         self.refresh_index_md(ws_id)?;

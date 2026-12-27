@@ -3339,3 +3339,28 @@ async fn move_workspace_preview_and_reject_stale_requests() {
     assert_eq!(stale.json()["code"], "WORKSPACE_PROJECT_CHANGED");
     assert_eq!(mgr.get_workspace(&fx.ws_id).unwrap().project_id.as_deref(),project.as_str());
 }
+
+#[tokio::test]
+async fn duplicate_and_revoked_delivery_endpoints_preserve_history() {
+    let (_guard, fx) = setup_fixture().await;
+    let srv = start_server(fx.home.clone(), None).await;
+    let endpoint = format!("/api/workspaces/{}/deliveries",fx.ws_id);
+    let first = bearer_post(srv.addr,&endpoint,&srv.token,&json!({"title":"One"})).await;
+    assert_eq!(first.status,200,"{}",first.text());
+    let id=first.json()["delivery"]["delivery_id"].as_str().unwrap().to_owned();
+    let second=bearer_post(srv.addr,&endpoint,&srv.token,&json!({"title":"Metadata only"})).await;
+    assert_eq!(second.status,409,"{}",second.text());
+    assert_eq!(second.json()["code"],"DELIVERY_UNCHANGED");
+    let revoke=format!("/api/deliveries/{id}/revoke");
+    let wrong=bearer_post(srv.addr,&revoke,&srv.token,&json!({"ws_id":"ws-other"})).await;
+    assert_eq!(wrong.status,400);
+    let answer=bearer_post(srv.addr,&revoke,&srv.token,&json!({"ws_id":fx.ws_id})).await;
+    assert_eq!(answer.status,200,"{}",answer.text());
+    assert_eq!(answer.json()["revoked"],true);
+    let blocked=bearer_post(srv.addr,&format!("/api/deliveries/{id}/apply/preview"),&srv.token,&json!({})).await;
+    assert_eq!(blocked.status,409);
+    assert_eq!(blocked.json()["code"],"DELIVERY_REVOKED");
+    let mgr=WorkspaceManager::open(fx.home.clone()).unwrap();
+    assert_eq!(mgr.delivery_list(Some(&fx.ws_id)).unwrap().len(),1);
+    assert!(mgr.delivery_show(&id).unwrap().delivery.is_revoked());
+}

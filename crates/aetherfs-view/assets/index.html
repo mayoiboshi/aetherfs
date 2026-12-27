@@ -584,6 +584,9 @@ function localizeError(err) {
     WORKSPACE_DEHYDRATED: "工作区当前已归档，请先恢复为活跃状态后再执行此操作。",
     WORKSPACE_BUSY: "工作区正在处理其他任务，请稍候再试。",
     WORKSPACE_PROJECT_CHANGED: "工作区归属已变化，请刷新后再移动。",
+    DELIVERY_UNCHANGED: "与上一份有效定稿内容相同，未新增存档或定稿。",
+    DELIVERY_REVOKED: "这份定稿已撤销，原预检已失效。请切换到有效定稿。",
+    DELIVERY_NOT_REVOCABLE: "该版本已交付或仍有待核实的交付操作，无法撤销。请查看交付记录。",
     WORKSPACE_ASSETS_MOUNTED: "请先卸载当前工作区挂载的项目素材，再移动工作区。",
     WORKSPACE_ASSET_HISTORY: "历史存档仍引用原项目的只读素材。为保证能回退，此工作区需要留在原项目。",
     WORKSPACE_HAS_UNSAVED_CHANGES: "工作区有尚未保存或定稿的改动。",
@@ -627,6 +630,9 @@ function localizeError(err) {
     WORKSPACE_DEHYDRATED: "This workspace is archived. Restore it to active before running this action.",
     WORKSPACE_BUSY: "Workspace is busy with another task. Please retry shortly.",
     WORKSPACE_PROJECT_CHANGED: "Project membership changed. Refresh before moving this workspace.",
+    DELIVERY_UNCHANGED: "Content matches the last active delivery. No checkpoint or delivery created.",
+    DELIVERY_REVOKED: "This version was revoked. Old previews have expired. Choose an active version.",
+    DELIVERY_NOT_REVOCABLE: "This version has been delivered or an apply is unresolved. Check its receipt.",
     WORKSPACE_ASSETS_MOUNTED: "Unmount the shared inputs before moving this workspace.",
     WORKSPACE_ASSET_HISTORY: "A checkpoint uses assets from the original project. Keep this workspace there so it can be restored.",
     WORKSPACE_HAS_UNSAVED_CHANGES: "Workspace has unsaved changes.",
@@ -912,8 +918,9 @@ function rawVersionUrl(wsId, versionId) {
 
 /* include:create.js */
 
-function sortedDeliveries() {
-  return (state.deliveriesData || []).slice().filter(d => d.status !== "deleted" && d.status !== "void").reverse();
+function sortedDeliveries(includeRevoked = false) {
+  return (state.deliveriesData || []).filter(d => d.status !== "deleted" && d.status !== "void" &&
+    (includeRevoked || deliveryStage(d) !== "revoked")).reverse();
 }
 
 function snapshotMetaFor(d, snapId) {
@@ -1111,8 +1118,7 @@ async function submitDeleteInput() {
 let deliveryDetailRequest = 0;
 async function ensureDeliveryDetailLoaded(force) {
   if (!state.selectedDeliveryId) {
-    const ds = sortedDeliveries();
-    state.selectedDeliveryId = ds.length ? ds[0].delivery_id : null;
+    state.selectedDeliveryId = (sortedDeliveries()[0] || sortedDeliveries(true)[0])?.delivery_id || null;
   }
   const did = state.selectedDeliveryId;
   if (!did) { state.selectedDeliveryDetail = null; return; }
@@ -1943,6 +1949,12 @@ async function submitDeliveryCreate(openApplyAfter, prefillOnly) {
       await ensureDeliveryDetailLoaded(true);
     }
   } catch (err) {
+    if (err.data?.code === "DELIVERY_UNCHANGED" && state.modal === m && loadedWorkspace(wsId)) {
+      closeModal({refreshPreflight:true});
+      toast(localizeError(err), "info");
+      await refreshAll(true);
+      return;
+    }
     m.error = err;
     m.busy = false;
     if (state.modal === m) renderModal();
@@ -2667,6 +2679,9 @@ document.addEventListener("click", async ev => {
     return;
   }
 
+  const revokeBtn = target.closest("[data-revoke-delivery]");
+  if (revokeBtn) { openRevokeDelivery(revokeBtn.dataset.revokeDelivery); return; }
+  if (target.closest('[data-action="submit-revoke-delivery"]')) { await submitRevokeDelivery(); return; }
   const applyDeliveryBtn = target.closest("[data-apply-delivery]");
   if (applyDeliveryBtn) {
     openApplyDeliveryModal(applyDeliveryBtn.dataset.applyDelivery);

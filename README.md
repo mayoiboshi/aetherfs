@@ -191,6 +191,8 @@ Stage 2 起，回流以固定 `base_commit` 为唯一基线，并以「冻结一
 - **固定 `base_commit` 基线一致性**：实时代码视图（`code_view_tree` / `code_view_file`）与 `afs diff --ws <id>`（未指定 `--from` 时）统一按 `workspace_repos.base_commit`（旧版单 Git 工作区回退 `ws.base_commit`）比较：既包含子仓内已提交的改动，也包含未提交的实时修改和未跟踪文件；单文件 diff hunk 对比 `base_commit` 而非 `HEAD`。`afs diff --from <snap_id>` 仍按指定快照对比。
 - **产物不可变历史**：`afs publish` 保存每次发布的版本（`artifact_versions`），`GET /api/workspaces/{id}/artifact-versions` 可查询版本历史；CAS 校验发现篡改时返回 `ARTIFACT_CORRUPT`（退出码 3）。
 - **冻结不可变交付**：
+  - 保存前，AFS 将当前文件、只读素材引用和各路径最新发布的产物内容与本工作区上一份有效定稿比较。只改标题、说明、时间戳或提交信息会跳过保存。此时不新增存档、定稿或交付包，CLI 返回 `DELIVERY_UNCHANGED`（退出码 3），工作台提示已跳过。要交付相同内容到其他位置，可直接用已有定稿重新预检。
+  - 在「交付」中选中尚未交付的版本，点击「撤销定稿…」并确认，也可在宿主机执行 `afs delivery revoke <DELIVERY_ID> --ws <ID>`。原有预检立即失效，工作区文件、历史、存档和只读副本保留。概览回到上一有效定稿。撤销唯一的定稿后可以重新定稿。已实际交付或交付中断尚未处理的版本无法撤销。
   - `afs delivery create --ws <ID> --title <TITLE> [--summary <S>] [--evidence <E>]... [--commit-message <MSG>] [--branch <B>]` 固定已发布产物清单并创建检查点，在临时目录中还原这份检查点。候选提交、仓库发现与 bundle 生成都只读取还原副本。工作区后续保存的内容必须再次封版才会进入交付。
     - 文件路径按 Git NUL 分隔格式读取，保留中文、空格、换行。重命名以删除旧路径和新增新路径表示。
     - 根 Git 项目导入时没有 `artifacts/` 的情况下，后来新增且未跟踪的产物默认从自动候选提交中排除。已跟踪、已暂存和项目原有目录遵循项目 Git 策略。目录导出只采用冻结时的已发布版本。两种出口可能不同，预演会显示各自的内容。

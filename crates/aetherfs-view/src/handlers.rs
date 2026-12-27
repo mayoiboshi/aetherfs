@@ -1796,6 +1796,27 @@ pub(crate) async fn create_workspace_delivery(
     .map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RevokeDeliveryBody {
+    ws_id: String,
+}
+
+pub(crate) async fn revoke_delivery(
+    State(home): State<AetherHome>,
+    AxumPath(delivery_id): AxumPath<String>,
+    Json(body): Json<RevokeDeliveryBody>,
+) -> Result<Json<Value>, Response> {
+    tokio::task::spawn_blocking(move || {
+        let mgr = WorkspaceManager::open(home).map_err(workspace_error_response)?;
+        let record = mgr.delivery_revoke(&delivery_id, Some(&body.ws_id))
+            .map_err(workspace_error_response)?;
+        Ok(Json(json!({"delivery": record, "revoked": true})))
+    })
+    .await
+    .map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
+}
+
 pub(crate) async fn get_delivery_detail(
     State(home): State<AetherHome>,
     AxumPath(delivery_id): AxumPath<String>,

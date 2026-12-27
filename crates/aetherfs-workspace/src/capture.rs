@@ -130,7 +130,7 @@ impl WorkspaceManager {
         self.store.blob_path(hash).is_file()
     }
 
-    fn expected_content_hash(&self, blob_hash: &str) -> Result<String, WorkspaceError> {
+    pub(crate) fn expected_content_hash(&self, blob_hash: &str) -> Result<String, WorkspaceError> {
         if blob_hash.starts_with("env:") {
             let (env_id, subpath) = parse_env_blob_ref(blob_hash).ok_or_else(|| {
                 WorkspaceError::UsageError(format!("malformed env blob reference `{blob_hash}`"))

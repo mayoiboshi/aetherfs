@@ -453,6 +453,13 @@ fn published_and_git_versions_are_distinct_and_frozen() {
             fs::read_to_string(target.join("report.md")).unwrap(),
             "published"
         );
+        if !existing {
+            fs::write(&report, "draft").unwrap();
+            git(&ws.paths.work, &["add", "artifacts/report.md"]);
+            let staged = freeze(&mgr, &ws);
+            assert!(staged.artifact_review[0].in_git);
+            assert_eq!(staged.artifacts[0].blob_hash, detail.artifacts[0].blob_hash);
+        }
     }
 }
 

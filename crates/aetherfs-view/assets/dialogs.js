@@ -135,6 +135,47 @@ function openCreateDeliveryModal(targetWsId) {
   renderModal();
 }
 
+function openRevokeDelivery(deliveryId) {
+  const d = state.selectedDeliveryDetail?.delivery;
+  if (!d || d.delivery_id !== deliveryId || !d.progress?.can_revoke || !loadedWorkspace(d.ws_id)) return;
+  rememberModalTrigger();
+  state.modal = {kind:"revokeDelivery", wsId:d.ws_id, deliveryId, title:d.title, busy:false, error:null};
+  renderModal();
+}
+
+async function submitRevokeDelivery() {
+  const m = state.modal;
+  if (m?.kind !== "revokeDelivery" || m.busy || !loadedWorkspace(m.wsId)) return;
+  m.busy = true;
+  m.error = null;
+  renderModal();
+  let receipt;
+  try {
+    receipt = await apiPost("/api/deliveries/" + encodeURIComponent(m.deliveryId) + "/revoke", {ws_id:m.wsId});
+    if (!receipt.revoked || receipt.delivery?.ws_id !== m.wsId || receipt.delivery.delivery_id !== m.deliveryId) {
+      throw new Error(t("loadFailed"));
+    }
+  } catch (err) {
+    if (state.modal !== m) return;
+    m.error = err;
+    m.busy = false;
+    renderModal();
+    return;
+  }
+  if (state.modal !== m || !loadedWorkspace(m.wsId)) return;
+  // Invalidate in-flight detail fetches and remove all apply controls even
+  // when the subsequent network refresh is unavailable.
+  state.deliveriesData = state.deliveriesData.map(row =>
+    row.delivery_id === m.deliveryId ? receipt.delivery : row);
+  state.selectedDeliveryDetail = null;
+  state.review = null;
+  closeModal({clearStack:true});
+  refreshCurrentView();
+  toast(L("已撤销定稿，存档已保留", "Delivery revoked. Checkpoint retained."), "success");
+  await refreshAll(true);
+  if (loadedWorkspace(m.wsId) && state.activeTab === "deliveries") await ensureDeliveryDetailLoaded(true);
+}
+
 function openApplyDeliveryModal(deliveryId) {
   const ds = sortedDeliveries();
   const did = deliveryId || (ds.length ? ds[0].delivery_id : "");
@@ -1028,7 +1069,7 @@ function renderModal() {
     }
   }
   if (!target && !wasOpen) {
-    if (m.kind === "deleteWs" || m.kind === "deleteProject" || m.kind === "ledger" || m.kind === "shortcuts") {
+    if (m.kind === "revokeDelivery" || m.kind === "deleteWs" || m.kind === "deleteProject" || m.kind === "ledger" || m.kind === "shortcuts") {
       target = card.querySelector('.modal-foot [data-action="close-modal"]') || card.querySelector('[data-action="close-modal"]');
     } else {
       target = Array.from(card.querySelectorAll(".modal-body input:not(:disabled), .modal-body select:not(:disabled), .modal-body textarea:not(:disabled)"))
@@ -1040,6 +1081,17 @@ function renderModal() {
 }
 
 function renderModalInner(root, m) {
+  if (m.kind === "revokeDelivery") {
+    const label = L("撤销定稿", "Revoke Delivery");
+    const body = renderInlineError(m.error, label) +
+      '<p>' + esc(L("撤销后，此版本不能再交付，已有预检会失效。工作区文件、存档和历史记录都会保留。",
+        "Revoking disables delivery and invalidates existing previews. Workspace files, checkpoints and history are kept.")) + '</p>';
+    const foot = '<span></span><div style="display:flex;gap:8px"><button class="btn" data-action="close-modal">' +
+      esc(t("cancel")) + '</button><button class="btn btn-danger" data-action="submit-revoke-delivery"' +
+      (m.busy ? " disabled" : "") + ">" + esc(m.busy ? L("正在撤销…", "Revoking…") : label) + "</button></div>";
+    root.innerHTML = modalShell(L("撤销这份定稿？", "Revoke this delivery?"), m.title + " · " + m.deliveryId, body, foot);
+    return;
+  }
   if (m.kind === "moveWs") { root.innerHTML = renderWorkspaceMove(m); return; }
   if (m.kind === "project") {
     const fe = m.fieldErrors || {};

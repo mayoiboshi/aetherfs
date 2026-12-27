@@ -355,16 +355,13 @@ fn cli_crash_journal_repair_and_human_moved_branch_protection() {
 
     // Scenario 2: crash after Repo A branch created; human MOVES Repo A branch to a different commit -> `afs repair` MUST NOT delete human's branch!
     let branch2 = "review/crash-human-moved";
-    let d2 = afs_json(
-        home,
-        &["delivery", "create", "--ws", &fx.ws_id, "--title", "crash 2", "--branch", branch2, "--commit-message", "cand"],
-    );
-    let did2 = d2["delivery"]["delivery_id"].as_str().unwrap().to_string();
-    let plan2 = afs_json(home, &["apply", "--delivery", &did2, "--dry-run"]);
+    // Identical content reuses the immutable delivery with a new target.
+    let plan2 = afs_json(home, &["apply", "--delivery", &did1, "--branch", branch2, "--dry-run"]);
+    assert_eq!(plan2["branch"], branch2);
     let pid2 = plan2["plan_id"].as_str().unwrap();
 
     let crash_out2 = Command::new(bin())
-        .args(["--home", home.to_str().unwrap(), "apply", "--delivery", &did2, "--confirm", pid2])
+        .args(["--home", home.to_str().unwrap(), "apply", "--delivery", &did1, "--confirm", pid2])
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("AETHERFS_TEST_ABORT_APPLY_AFTER_REPO", "repo-a")
@@ -397,4 +394,30 @@ fn cli_crash_journal_repair_and_human_moved_branch_protection() {
     let repair3 = afs_json(home, &["repair"]);
     assert_eq!(repair3["errors"].as_array().unwrap().len(), 0);
     assert_eq!(ref_oid(&fx.parent.join("repo-a"), branch2).unwrap(), human_commit);
+}
+
+#[test]
+fn duplicate_delivery_is_skipped_and_revocation_retains_snapshots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let base = afs_json(&home, &["spawn", "--name", "Report"]);
+    let ws = base["workspace"]["ws_id"].as_str().unwrap();
+    let make = ["delivery", "create", "--ws", ws, "--title", "First"];
+    let d = afs_json(&home, &make);
+    let did = d["delivery"]["delivery_id"].as_str().unwrap();
+    let snapshots = || afs_json(&home, &["status", "--ws", ws])["snapshots"].clone();
+    let before = snapshots();
+    let raw = afs_raw(&home, &["delivery","create","--ws",ws,"--title","Other","--json-errors"]);
+    assert_eq!(raw.status.code(), Some(3));
+    let err: serde_json::Value = serde_json::from_slice(&raw.stdout).unwrap();
+    assert_eq!(err["error"]["code"], "DELIVERY_UNCHANGED");
+    assert_eq!(snapshots(), before);
+    assert_eq!(afs_err(&home, &["delivery","revoke",did,"--ws","ws-other"]).0,2);
+    let retired = afs_json(&home, &["delivery", "revoke", did, "--ws", ws]);
+    assert_eq!(retired["revoked"], true);
+    assert_eq!(retired["delivery"]["snapshot_id"],d["delivery"]["snapshot_id"]);
+    assert_eq!(snapshots(), before);
+    assert!(afs_json(&home, &["context", "--ws", ws])["latest_delivery"].is_null());
+    assert_eq!(afs_json(&home, &["delivery", "list", "--ws", ws])["count"], 1);
+    assert_ne!(afs_json(&home, &make)["delivery"]["delivery_id"], did);
 }

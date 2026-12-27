@@ -208,6 +208,7 @@ fn build_router(home: AetherHome, token: String) -> Router {
             get(handlers::list_workspace_deliveries).post(handlers::create_workspace_delivery),
         )
         .route("/deliveries/{delivery_id}", get(handlers::get_delivery_detail))
+        .route("/deliveries/{delivery_id}/revoke", post(handlers::revoke_delivery))
         .route(
             "/deliveries/{delivery_id}/apply/preview",
             post(handlers::delivery_apply_preview),

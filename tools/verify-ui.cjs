@@ -22,6 +22,7 @@ let server, browser
 async function main() {
   const checkDelivery=process.argv.includes('--delivery')
   const checkAssets=process.argv.includes('--assets')
+  const checkLifecycle=process.argv.includes('--lifecycle')
   const checkMove=process.argv.includes('--move')
   const checkHarness=process.argv.includes('--harness')
   if(checkHarness)env.AETHERFS_TEST_LAUNCH_AGENT_MOCK='1'
@@ -92,6 +93,7 @@ async function main() {
       return route.continue()
     }
     if(checkHarness && path.endsWith('/launch-agent')) return route.continue()
+    if(checkLifecycle && (path==='/api/workspaces/'+b+'/deliveries'||path==='/api/deliveries/'+delivery.delivery.delivery_id+'/revoke')) return route.continue()
     if(checkMove && /^\/api\/workspaces\/ws-[a-f0-9]+\/move$/.test(path)) return route.continue()
     if(checkHarness && path==='/api/agents') return route.continue()
     if(path==='/api/agents')return route.fulfill({json:{agents:[{id:'codex',name:'Codex',desktop_app_installed:true,
@@ -114,6 +116,79 @@ async function main() {
   const button=k=>page.locator('[data-action="'+k+'"]').first()
   const select=id=>page.locator('#sidebar [data-select-ws="'+id+'"]').click()
   const ready=()=>button('open-create-delivery').waitFor({state:'visible'})
+  if (checkLifecycle) {
+    const did=delivery.delivery.delivery_id
+    const save=async title=>{
+      await button('open-create-delivery').click()
+      await page.fill('#md_title',title)
+      await button('submit-delivery').click()
+      await page.waitForSelector('#md_title',{state:'detached'})
+    }
+    const shot=async name=>{
+      if(process.env.AFS_TEST_SCREEN_DIR)await page.screenshot({path:join(process.env.AFS_TEST_SCREEN_DIR,name+'.png'),animations:'disabled'})
+    }
+    const count=()=>run('status','--ws',b).snapshots.length
+    const preview=run('apply','--delivery',did,'--target',join(base,'no-export'),'--dry-run')
+    const before=count()
+    const revoke='[data-revoke-delivery="'+did+'"]'
+    try {
+      await page.goto(url+'#/ws/'+b+'/deliveries')
+      await page.waitForSelector('.ds-receipt[data-stage="planned"]')
+      await save('Just a title')
+      await page.locator('#toastRoot [role=status]').filter({hasText:/未新增存档/}).waitFor()
+      assert.equal(count(),before)
+      assert.equal(run('delivery','list','--ws',b).count,1)
+      await page.click(revoke)
+      await page.keyboard.press('Escape')
+      assert.equal(run('delivery','show',did).delivery.status,'frozen')
+      await page.click(revoke)
+      await shot('revocation-confirm')
+      await button('submit-revoke-delivery').click()
+      await page.waitForSelector('.ds-receipt[data-stage="revoked"]')
+      assert.equal(await page.locator(revoke).count(),0)
+      assert.equal(await page.locator('[data-apply-delivery]').count(),0)
+      assert.equal(count(),before)
+      assert.equal(run('context','--ws',b).latest_delivery,null)
+      assert.throws(()=>execFileSync(afs,['apply','--delivery',did,'--confirm',preview.plan_id],
+        {cwd:base,env,stdio:'pipe'}),/DELIVERY_REVOKED/)
+      assert.ok(!fs.existsSync(join(base,'no-export')))
+      await page.reload()
+      await page.waitForSelector('.ds-receipt[data-stage="revoked"]')
+      await shot('revocation-receipt')
+      await page.click('[data-tab="history"]')
+      await page.waitForSelector('.ds-history-link [data-stage="revoked"]')
+      await page.click('[data-tab="task"]')
+      assert.equal(await page.locator('#reviewSource option[value="'+did+'"]').count(),0)
+      assert.equal(await button('open-latest-apply').isDisabled(),true)
+      await save('Fresh release')
+      await page.waitForSelector('.ds-receipt[data-stage="frozen"]')
+      assert.equal(count(),before+1)
+      assert.equal(await page.locator('[data-select-delivery]').count(),2)
+      assert.equal(await page.locator('[data-tab="deliveries"] .count-pill').innerText(),'2')
+      const next=run('context','--ws',b).latest_delivery.delivery_id
+      assert.notEqual(next,did)
+      await page.click('[data-apply-delivery="'+next+'"]')
+      assert.equal(await page.locator('#ma_deliveryId option[value="'+did+'"]').count(),0)
+      await button('close-modal').click()
+      await page.click('[data-select-delivery="'+did+'"]')
+      await page.waitForSelector('.ds-receipt[data-stage="revoked"]')
+      await button('toggle-theme').click()
+      await button('toggle-lang').click()
+      assert.match(await page.locator('.ds-receipt').innerText(),/Revoked/)
+      await page.setViewportSize({width:390,height:844})
+      await page.waitForFunction(()=>document.getElementById('sidebar').getBoundingClientRect().right<1)
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true)
+      await shot('revocation-narrow')
+      assert.deepEqual(errors,[])
+      assert.deepEqual(writes,[])
+      console.log('Duplicate freeze, revoke/cancel, stale plan, history and re-finalization passed')
+    } catch(e) {
+      await shot('lifecycle-error')
+      if(errors.length)console.error(errors)
+      throw e
+    }
+    return
+  }
   if (checkMove) {
     const from=run('project','create','Source').project
     const to=run('project','create','Tools & <More>','--no-default-ws').project
@@ -140,6 +215,17 @@ async function main() {
     assert.equal(show(from).project.default_ws_id,null)
     assert.equal(show(to).project.default_ws_id,id)
     assert.equal(show(to).workspaces.length,1)
+    await button('toggle-theme').click()
+    await button('toggle-lang').click()
+    await button('open-move-ws').click()
+    await page.selectOption('#moveWsTarget',from.project_id)
+    await page.waitForSelector('[data-action="submit-move-ws"]:enabled')
+    assert.match(await page.locator('#modalDialogTitle').innerText(),/Move Workspace/)
+    await page.setViewportSize({width:390,height:844})
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true)
+    if(process.env.AFS_TEST_SCREEN_DIR)await page.screenshot({path:join(process.env.AFS_TEST_SCREEN_DIR,'move-narrow.png'),animations:'disabled'})
+    await page.keyboard.press('Escape')
+    assert.equal(show(to).project.default_ws_id,id)
     assert.deepEqual(errors,[])
     assert.deepEqual(writes,[])
     console.log('Workspace move preview, cancel, defaults and selection passed')
@@ -577,7 +663,10 @@ async function checkDeliveryStates({page,url,src,b,delivery,multi,suite,button,h
     await click('apply-delivery-confirm')
     await modal.locator('[data-receipt-detail]').waitFor()
   }
+  const draft=join(run('status','--ws',b).paths.work,'artifacts','report.md')
+  fs.writeFileSync(draft,'Third draft')
   const another=run('delivery','create','--ws',b,'--title','1.7.0 · 设计调整').delivery.delivery_id
+  fs.writeFileSync(draft,'Fourth draft')
   const pending=run('delivery','create','--ws',b,'--title','1.8.0 · 导出图标').delivery.delivery_id
   const tryPath=join(base,'review draft')
   run('apply','--delivery',pending,'--target',tryPath,'--dry-run')
@@ -622,6 +711,7 @@ async function checkDeliveryStates({page,url,src,b,delivery,multi,suite,button,h
   await shot('delivery-3-confirm')
   await modal.locator('[data-receipt-detail]').click()
   await shown('applied')
+  assert.equal(await page.locator('[data-revoke-delivery]').count(),0)
   assert.equal(await main().first().getAttribute('data-main'),'not_merged')
   assert.equal(await page.locator('.ds-branch code').first().textContent(),branch)
   assert.equal(await page.locator(receipt+' .ds-location code').first().getAttribute('title'),src)
