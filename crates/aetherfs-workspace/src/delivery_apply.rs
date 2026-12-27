@@ -1,3 +1,6 @@
+mod status;
+pub use status::GitDestination;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -29,6 +32,8 @@ pub struct DeliveryApplyPlanReport {
     pub ws_id: String,
     pub mode: String,
     pub dry_run: bool,
+    #[serde(default)]
+    pub artifact_review: Vec<crate::ArtifactReview>,
     pub plan_id: Option<String>,
     pub confirmable: bool,
     pub branch: Option<String>,
@@ -243,7 +248,7 @@ impl WorkspaceManager {
     ) -> Result<DeliveryApplyPlanReport, WorkspaceError> {
         validate_component(&req.delivery_id, "delivery_id")?;
         let detail = self.delivery_show(&req.delivery_id)?;
-        let _maint = self.home().maintenance_guard(false)?;
+        let _lease = self.workspace_guard(&detail.delivery.ws_id, false)?;
 
         if let Some(target_dir) = req.target_dir {
             self.preview_directory_delivery(&detail, absolute_destination(&target_dir)?)
@@ -409,6 +414,7 @@ impl WorkspaceManager {
         };
 
         Ok(DeliveryApplyPlanReport {
+            artifact_review: detail.artifact_review.clone(),
             delivery_id: detail.delivery.delivery_id.clone(),
             ws_id: detail.delivery.ws_id.clone(),
             mode: "git".to_string(),
@@ -513,6 +519,7 @@ impl WorkspaceManager {
         };
 
         Ok(DeliveryApplyPlanReport {
+            artifact_review: detail.artifact_review.clone(),
             delivery_id: detail.delivery.delivery_id.clone(),
             ws_id: detail.delivery.ws_id.clone(),
             mode: "directory".to_string(),
@@ -542,6 +549,40 @@ impl WorkspaceManager {
         Err(WorkspaceError::UsageError("exhausted plan_id attempts".into()))
     }
 
+    fn lock_apply_targets(
+        &self,
+        plan: &ApplyPlanRecord,
+    ) -> Result<Vec<aetherfs_apfs::OperationLock>, WorkspaceError> {
+        let body: FrozenPlanBody = serde_json::from_str(&plan.plan_json)?;
+        let mut keys = std::collections::BTreeMap::new();
+        keys.insert(format!("plan:{}", plan.plan_id), true);
+        for repo in body.repos {
+            // Serialize imports into the same object database, even if refs differ.
+            let key = match repo.git_anchor {
+                Some(anchor) => format!("git:{}:{}", anchor.device, anchor.inode),
+                None => format!("git:{}", repo.origin_path),
+            };
+            keys.insert(key, true);
+        }
+        if let Some(target) = &plan.target_dir {
+            // Disjoint subtrees may proceed together, overlapping roots cannot.
+            for (depth, path) in Path::new(target).ancestors().enumerate() {
+                keys.insert(format!("dir:{}", path.display()).to_lowercase(), depth == 0);
+            }
+        }
+        let dir = self.home().root().join("apply-locks");
+        fs::create_dir_all(&dir)?;
+        keys.into_iter().map(|(key, exclusive)| {
+            let path = dir.join(blake3::hash(key.as_bytes()).to_hex().as_str());
+            aetherfs_apfs::try_operation_lock(&path, exclusive).map_err(|err| {
+                if err.kind() == std::io::ErrorKind::WouldBlock {
+                    policy_err("APPLY_BUSY", "Another confirmation is using this plan or destination",
+                        "Wait for the other confirmation to finish, then retry the reviewed plan", None)
+                } else { WorkspaceError::Io(err) }
+            })
+        }).collect()
+    }
+
     /// Confirms and executes a previously frozen apply plan exactly once with conditional refs and compensation.
     pub fn apply_delivery_confirm(
         &self,
@@ -561,12 +602,11 @@ impl WorkspaceManager {
                 plan.delivery_id
             )));
         }
+        let _lease = self.workspace_guard(&plan.ws_id, false)?;
         let detail = self.delivery_show(delivery_id)?;
+        let _targets = self.lock_apply_targets(&plan)?;
 
-        // Serialize confirmation and repair via exclusive maintenance lock.
-        let _maint = self.home().maintenance_guard(true)?;
-
-        // Re-read under exclusive lock for idempotent concurrent confirms.
+        // Re-read under the plan lock for idempotent concurrent confirms.
         plan = self
             .store
             .db()

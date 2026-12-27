@@ -1,0 +1,58 @@
+.asset-switch,.asset-heading,.asset-tools,.asset-path,.asset-item,.asset-auto {
+  display:flex; align-items:center; gap:9px;
+}
+.asset-switch {
+  border-bottom:1px solid var(--border);padding:11px var(--gutter);
+  background:var(--surface);font-size:12px;gap:16px;flex-wrap:wrap;flex-shrink:0;
+}
+.asset-switch .seg-toggle {width:auto;flex:none}
+.asset-switch .seg-toggle button {padding:5px 15px}
+.asset-page {padding-top:clamp(22px,3vw,42px)}
+.asset-library {max-width:1100px;margin:0 auto;container-type:inline-size}
+.asset-heading {justify-content:space-between;align-items:flex-start;margin:0 0 22px}
+.asset-heading h2 {font-size:21px;letter-spacing:-.4px;font-weight:640;margin:0}
+.asset-heading p,.asset-total,.asset-description>span,.asset-info,.asset-empty>span {
+  margin:5px 0 0;color:var(--muted);font-size:12.5px;line-height:1.65;
+}
+.asset-heading .btn {margin-top:3px;flex-shrink:0}
+.asset-tools {flex-wrap:wrap;gap:6px}
+.asset-form {background:var(--surface-subtle);padding:18px;border:0;border-radius:12px;margin:0 0 24px;min-width:0}
+.asset-form .field {margin:0 0 14px}
+.asset-form .asset-tools {justify-content:flex-end}
+.asset-form #libSource {flex:1 1 200px;min-width:0}
+.asset-auto {margin-right:auto;font-size:12.5px;gap:6px}
+.asset-auto input {margin:0;accent-color:var(--accent)}
+.asset-list {margin:0;padding:0;list-style:none;border-top:1px solid var(--border)}
+.asset-list>li {border-bottom:1px solid var(--border)}
+.asset-item {padding:17px 0;gap:14px}
+.asset-item>.asset-tools {flex:0 0 auto}
+.asset-symbol,.asset-empty>svg {color:var(--accent)}
+.asset-description {flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
+.asset-description strong {display:block;font-size:14px;font-weight:590}
+.asset-description>span {display:block;margin-top:2px;font-variant-numeric:tabular-nums}
+.asset-path {flex-wrap:wrap;gap:5px;color:var(--muted);font-size:12px;margin-top:5px}
+.asset-path code,.asset-info code {font:12px/1.6 var(--font-mono);overflow-wrap:anywhere}
+.asset-path .link-btn {margin-left:5px;font-size:12px}
+.asset-info {padding:0 0 17px 41px;margin:0}
+.asset-info .asset-tools {margin-top:9px}
+.asset-total {margin:13px 0 0;text-align:right;font-variant-numeric:tabular-nums}
+.asset-empty {padding:clamp(60px,16vh,180px) 14px;display:flex;flex-direction:column;align-items:center;text-align:center}
+.asset-empty strong {font-size:16px;font-weight:600;margin-top:13px}
+.modal-body .asset-heading h2 {display:none}
+.modal-body .asset-empty {padding:40px 8px}
+.modal-body .asset-heading p {margin-top:2px}
+.asset-config-link {width:100%;justify-content:space-between;margin:0 0 16px}
+@container (max-width:540px) {
+  .asset-heading,.asset-item {flex-wrap:wrap;gap:10px}
+  .asset-item {align-items:flex-start}
+  .asset-symbol {padding-top:2px}
+  .asset-description {flex-basis:calc(100% - 42px)}
+  .asset-item>.asset-tools,.asset-info {padding-left:37px}
+  .asset-form #libSource {flex-basis:100%}
+  .asset-auto {flex-basis:100%;margin-bottom:8px}
+}
+@media(max-width:600px) {
+  .asset-switch {gap:7px;padding:10px 14px}
+  .asset-switch .seg-toggle button {padding-inline:10px}
+  .asset-form {padding:12px}
+}

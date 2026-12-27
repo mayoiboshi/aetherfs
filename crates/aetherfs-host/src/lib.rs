@@ -2,7 +2,7 @@
 //!
 //! `afs run` starts a `ManagedHostSession` on a Unix socket inside `<ws>/tmp/`
 //! and passes the socket path and per-session bearer token to the sandboxed child.
-//! Only read-only context/status/diff and non-destructive checkpoint/publish/delivery
+//! Only read-only whereami/context/status/diff and non-destructive checkpoint/publish/delivery
 //! creation are exposed; destructive lifecycle and apply operations stay on the host.
 
 pub mod client;

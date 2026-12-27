@@ -30,6 +30,11 @@ use crate::output::CommandOutput;
 
 pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
     set_json_mode(cli.json);
+    // A location probe outside AFS must not initialize storage. Managed
+    // callers query the authenticated host even when HOME is isolated.
+    if let Command::Whereami { expect } = cli.command {
+        return crate::whereami::probe(cli.home, expect.as_deref());
+    }
     let is_ui = matches!(cli.command, Command::Ui(_));
     if is_ui {
         let Command::Ui(args) = cli.command else {
@@ -98,6 +103,7 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
             );
             Ok(CommandOutput::ok(serde_json::to_value(&res)?, human))
         }
+        Command::Asset(cmd) => crate::assets::execute(&mgr, cmd),
         Command::Project(args) => match args.command {
             ProjectCommand::Create(create) => {
                 let detail = mgr.project_create(CreateProjectRequest {
@@ -288,11 +294,21 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
         Command::Codex(args) => cmd_quick_agent(&mgr, args, "codex", cli.json),
         Command::Claude(args) => cmd_quick_agent(&mgr, args, "claude", cli.json),
         Command::Agy(args) => cmd_quick_agent(&mgr, args, "antigravity", cli.json),
+        Command::Dsh { workspace, ws } => {
+            let task = resolve_quick_workspace(&mgr, ws.or(workspace).as_deref())?;
+            let result = aetherfs_view::launch_deepseek_desktop(&mgr, &task.ws_id)?;
+            let display = format!(
+                "DeepSeek Harness · {} ({})\n{}\n{}\n",
+                task.name, task.ws_id, mgr.workspace_paths(&task.ws_id)?.work.display(),
+                result["hint"].as_str().unwrap_or_default(),
+            );
+            Ok(CommandOutput::ok(result, display))
+        }
         Command::Checkpoint(args) => {
             let res = mgr.checkpoint(&args.ws, Some(args.message))?;
             let human = format!(
-                "Checkpoint {} created for workspace {}\n  files: {}, entries: {}, reused_blobs: {}, new_blobs: {}\n",
-                res.snapshot.snap_id, args.ws, res.snapshot.file_count, res.entries_count, res.reused_blobs, res.new_blobs
+                "Checkpoint {} created for workspace {}\n  files: {}, entries: {}, reused_blobs: {}, new_blobs: {}, shared asset references: {}\n",
+                res.snapshot.snap_id, args.ws, res.snapshot.file_count, res.entries_count, res.reused_blobs, res.new_blobs, res.asset_ids.len()
             );
             Ok(CommandOutput::ok(serde_json::to_value(&res)?, human))
         }
@@ -435,6 +451,7 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                     detail.artifacts.len(),
                     detail.delivery.status,
                 );
+                human.push_str(&format_artifact_review(&detail.artifact_review));
                 for r in &detail.repos {
                     human.push_str(&format!(
                         "    {}: ahead={} files={} candidate={} bundle={}\n",
@@ -545,6 +562,10 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                     preview.conflicts.len(),
                     preview.ahead_commits,
                 );
+                human.push_str(&format_artifact_review(&preview.artifact_review));
+                if let Some(target) = &preview.target_dir {
+                    human.push_str(&format!("  target: {}\n", target.display()));
+                }
                 if !preview.repo_results.is_empty() {
                     human.push_str("  sub-repos:\n");
                     for r in &preview.repo_results {
@@ -610,6 +631,7 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
             }
             Ok(CommandOutput::ok(serde_json::to_value(&report)?, human))
         }
+        Command::Whereami { .. } => unreachable!("handled before manager open"),
         Command::Ui(_) => unreachable!("handled before manager open"),
         Command::Auth(_) => unreachable!("handled before manager open"),
         Command::Context(args) => {
@@ -620,6 +642,14 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
             Ok(CommandOutput::ok(serde_json::to_value(&ctx)?, human))
         }
         Command::Status(args) => {
+            if args.quick {
+                let workspaces = mgr.list_active_workspaces()?;
+                let human: String = workspaces.iter().map(|w|
+                    format!("{} [{}] {}\n", w.ws_id, w.state, w.name)).collect();
+                return Ok(CommandOutput::ok(json!({
+                    "quick": true, "workspace_count": workspaces.len(), "workspaces": workspaces,
+                }), human));
+            }
             if let Some(ws_id) = args.ws {
                 let detail = mgr.workspace_detail(&ws_id)?;
                 let sa = &detail.space_accounting;
@@ -644,6 +674,9 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                     fmt_opt_u64(sa.private_bytes),
                     fmt_opt_u64(sa.cow_shared_bytes),
                 );
+                for asset in &detail.mounted_assets {
+                    human.push_str(&format!("  shared input: inputs/{} ({}, read-only)\n",asset.name,asset.asset_id));
+                }
                 for w in &detail.health.warnings {
                     human.push_str(&format!("  warning: {w}\n"));
                 }
@@ -667,7 +700,7 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                 Ok(CommandOutput::ok(serde_json::to_value(&detail)?, human))
             } else {
                 let stats = mgr.store().storage_stats()?;
-                let space = mgr.global_space_accounting()?;
+                let space = mgr.global_space_with_stats(&stats)?;
                 let workspaces = mgr.list_workspaces()?;
                 let env_bases = mgr.store().list_env_bases()?;
                 let projects = mgr.project_list()?;
@@ -698,6 +731,12 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                     space.estimated_physical_footprint_bytes,
                     space.note,
                 );
+                human.push_str(&format!(
+                    "  logical snapshot reuse: {} B, metadata: {} B, WAL: {} B, mirrors: {} B, other managed: {} B, unknown private sizes: {}\n",
+                    space.snapshot_logical_reused_bytes, space.metadata_allocated_bytes, space.wal_allocated_bytes,
+                    space.remote_mirrors_allocated_bytes, space.other_managed_allocated_bytes, space.unknown_private_workspaces));
+                human.push_str(&format!("  shared library: {} assets, {} B logical, {} B allocated, {} mounts\n",
+                    stats.asset_count,stats.assets_logical_bytes,stats.assets_allocated_bytes,stats.asset_mount_count));
                 for w in &workspaces {
                     human.push_str(&format!("  {} [{} / {}] {}\n", w.ws_id, w.mode, w.state, w.name));
                 }
@@ -1105,6 +1144,27 @@ fn cmd_env_build(store: &CasStore, args: EnvBuildArgs) -> Result<CommandOutput, 
     Ok(CommandOutput::ok(serde_json::to_value(&rec)?, human))
 }
 
+fn format_artifact_review(rows: &[aetherfs_workspace::ArtifactReview]) -> String {
+    let mut text = String::new();
+    for row in rows {
+        let export = row
+            .version_num
+            .map(|n| format!("v{n}"))
+            .unwrap_or_else(|| "excluded".into());
+        let draft = match &row.draft_hash {
+            None => "absent",
+            Some(_) if row.draft_hash == row.export_hash => "published",
+            Some(_) => "unpublished",
+        };
+        text.push_str(&format!(
+            "    {}: draft={draft}, directory={export}, git={}\n",
+            row.rel_path,
+            if row.in_git { "included" } else { "excluded" }
+        ));
+    }
+    text
+}
+
 fn cmd_run(mgr: &WorkspaceManager, args: RunArgs) -> Result<CommandOutput, WorkspaceError> {
     let profile = match args.profile.parse::<AgentProfile>() {
         Ok(p) => p,
@@ -1122,7 +1182,38 @@ fn cmd_run(mgr: &WorkspaceManager, args: RunArgs) -> Result<CommandOutput, Works
 
     let mut cfg = mgr.build_sandbox_config(&args.ws, profile, args.isolated_home, true)?;
 
+    let cache = cfg.tmp_dir.join("build-cache");
+    cfg.extra_env.insert(
+        "AETHERFS_CACHE".into(),
+        cache.to_string_lossy().into_owned(),
+    );
+    if args.build_cache {
+        cfg.extra_env.insert(
+            "CARGO_TARGET_DIR".into(),
+            cache.join("cargo").to_string_lossy().into_owned(),
+        );
+        cfg.extra_env.insert(
+            "CARGO_BUILD_BUILD_DIR".into(),
+            cache.join("intermediate").to_string_lossy().into_owned(),
+        );
+    }
+
     for extra in &args.allow_write {
+        let target = canonicalize_lenient(extra);
+        let internal = canonicalize_lenient(mgr.home().root());
+        let already_writable = [&cfg.work_dir, &cfg.outputs_dir, &cfg.tmp_dir]
+            .iter()
+            .any(|path| target.starts_with(canonicalize_lenient(path)));
+        if !already_writable && (target.starts_with(&internal) || internal.starts_with(&target)) {
+            return Err(WorkspaceError::PolicyRefusal {
+                code: "ALLOW_WRITE_DENIED",
+                message:
+                    "Additional write access cannot include another workspace or internal storage"
+                        .into(),
+                recovery: "Choose a dedicated directory outside the AetherFS home".into(),
+                next_command: None,
+            });
+        }
         if let Some(conflict) = find_deny_overlap(extra, &cfg.deny_write) {
             return Err(WorkspaceError::PolicyRefusal {
                 code: "ALLOW_WRITE_DENIED",
@@ -1131,7 +1222,9 @@ fn cmd_run(mgr: &WorkspaceManager, args: RunArgs) -> Result<CommandOutput, Works
                     extra.display(),
                     conflict.display()
                 ),
-                recovery: "Do not grant write access to origin repos, .git, or AetherFS internal stores".into(),
+                recovery:
+                    "Do not grant write access to origin repos, .git, or AetherFS internal stores"
+                        .into(),
                 next_command: None,
             });
         }
@@ -1140,8 +1233,9 @@ fn cmd_run(mgr: &WorkspaceManager, args: RunArgs) -> Result<CommandOutput, Works
         }
     }
 
-    let session = ManagedHostSession::start(mgr.home().clone(), args.ws.clone(), args.profile.clone())
-        .map_err(WorkspaceError::from)?;
+    let session =
+        ManagedHostSession::start(mgr.home().clone(), args.ws.clone(), args.profile.clone())
+            .map_err(WorkspaceError::from)?;
     for (key, value) in session.env_vars() {
         cfg.extra_env.insert(key, value);
     }
@@ -1163,7 +1257,11 @@ fn cmd_run(mgr: &WorkspaceManager, args: RunArgs) -> Result<CommandOutput, Works
         "stderr": out.stderr,
         "profile_path": out.profile_path,
     });
-    Ok(CommandOutput::with_exit(payload, String::new(), out.exit_code))
+    Ok(CommandOutput::with_exit(
+        payload,
+        String::new(),
+        out.exit_code,
+    ))
 }
 
 fn resolve_context_ws(mgr: &WorkspaceManager, args: ContextArgs) -> Result<String, WorkspaceError> {
@@ -1526,6 +1624,7 @@ pub fn cmd_quick_agent(
             ws: ws.ws_id,
             profile: profile_name.to_string(),
             isolated_home: args.isolated_home,
+            build_cache: args.build_cache,
             allow_write: args.allow_write,
             command,
         },
@@ -1565,6 +1664,9 @@ fn format_context_human(ctx: &WorkspaceContext) -> String {
         ctx.git_repos.len(),
         ctx.inherited_changes.len()
     ));
+    for asset in &ctx.mounted_assets {
+        s.push_str(&format!("  read-only: inputs/{} ({}, {} files)\n",asset.name,asset.asset_id,asset.file_count));
+    }
     if let Some(snap) = &ctx.latest_checkpoint {
         s.push_str(&format!("  latest_checkpoint: {} ({})\n", snap.snap_id, snap.created_at));
     }
@@ -1611,6 +1713,7 @@ fn route_managed_command(client: &HostClient, cmd: &Command) -> Result<CommandOu
     }
 
     let route = match cmd {
+        Command::Whereami { .. } => unreachable!("handled before routing"),
         Command::Context(args) => {
             let mut params = json!({});
             if let Some(ws) = &args.ws {
@@ -1619,7 +1722,7 @@ fn route_managed_command(client: &HostClient, cmd: &Command) -> Result<CommandOu
             Route::Call("context", params)
         }
         Command::Status(args) => {
-            let mut params = json!({});
+            let mut params = json!({"quick": args.quick});
             if let Some(ws) = &args.ws {
                 params["ws_id"] = json!(ws);
             }
@@ -1680,11 +1783,13 @@ fn route_managed_command(client: &HostClient, cmd: &Command) -> Result<CommandOu
         Command::Remove(_) => Route::Refuse("remove"),
         Command::Fork(_) => Route::Refuse("fork"),
         Command::Project(_) => Route::Refuse("project"),
+        Command::Asset(_) => Route::Refuse("asset"),
         Command::Repo(_) => Route::Refuse("repo"),
         Command::Run(_) => Route::Refuse("run"),
         Command::Codex(_) => Route::Refuse("codex"),
         Command::Claude(_) => Route::Refuse("claude"),
         Command::Agy(_) => Route::Refuse("agy"),
+        Command::Dsh { .. } => Route::Refuse("dsh"),
         Command::Env(env) => match &env.command {
             crate::cli::EnvCommand::List => Route::Refuse("env list"),
             crate::cli::EnvCommand::Build(_) => Route::Refuse("env build"),

@@ -121,3 +121,41 @@ fn cli_stage4_rehydrate_external_files_refused_with_exit_3() {
     );
     assert_eq!(fs::read(work_dir.join("stranger")).unwrap(), b"external");
 }
+
+#[test]
+fn opt_in_build_cache_skips_only_regenerable_outputs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("cache-home");
+    let ws = afs_json(&home, &["spawn"]);
+    let id = ws["workspace"]["ws_id"].as_str().unwrap();
+    let work = std::path::Path::new(ws["paths"]["work"].as_str().unwrap());
+    let command = r#"mkdir -p "$CARGO_TARGET_DIR" target && echo cached > "$CARGO_TARGET_DIR/generated" && echo kept > target/source"#;
+    let result: Value = serde_json::from_str(&afs_ok(
+        &home,
+        &[
+            "--json",
+            "run",
+            "--ws",
+            id,
+            "--build-cache",
+            "--",
+            "/bin/sh",
+            "-c",
+            command,
+        ],
+    ))
+    .unwrap();
+    assert_eq!(result["exit_code"], 0);
+    let cache = work
+        .parent()
+        .unwrap()
+        .join("tmp/build-cache/cargo/generated");
+    assert!(cache.exists());
+    let summary = afs_json(&home, &["status", "--quick"]);
+    assert_eq!(summary["workspace_count"], 1);
+    assert!(summary.get("space_accounting").is_none());
+    afs_json(&home, &["dehydrate", "--ws", id]);
+    assert!(!cache.exists());
+    afs_json(&home, &["rehydrate", "--ws", id]);
+    assert!(work.join("target/source").exists());
+}

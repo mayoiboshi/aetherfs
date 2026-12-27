@@ -15,7 +15,7 @@ use aetherfs_cas::AetherHome;
 use aetherfs_workspace::{DeliveryCreateRequest, PublishRequest, WorkspaceError, WorkspaceManager};
 use chrono::Utc;
 use rand::{RngCore, rng};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::context::{SessionMarker, build_workspace_context};
 use crate::protocol::{
@@ -27,6 +27,8 @@ const SESSION_FILE_NAME: &str = "session.json";
 const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct ManagedHostSession {
+    _writer: aetherfs_apfs::OperationLock,
+    _lease: (aetherfs_apfs::OperationLock, aetherfs_apfs::OperationLock),
     ws_id: String,
     ws_root: PathBuf,
     sock_path: PathBuf,
@@ -52,6 +54,9 @@ impl std::fmt::Debug for ManagedHostSession {
 impl ManagedHostSession {
     pub fn start(home: AetherHome, ws_id: String, profile: String) -> Result<Self, HostError> {
         let mgr = WorkspaceManager::open(home.clone())?;
+        let lease = mgr.workspace_guard(&ws_id, false)?;
+        mgr.ensure_work_dir_present(&ws_id)?;
+        let writer = mgr.writer_guard(&ws_id)?;
         let ws_paths = mgr.workspace_paths(&ws_id)?;
         if !ws_paths.root.is_dir() {
             return Err(HostError::Workspace(WorkspaceError::NotFound(format!(
@@ -124,6 +129,7 @@ impl ManagedHostSession {
                     home_thread,
                     ws_id_thread,
                     session_token_thread,
+                    session_id,
                     shutdown_thread,
                 );
             }) {
@@ -136,6 +142,8 @@ impl ManagedHostSession {
         };
 
         Ok(Self {
+            _writer: writer,
+            _lease: lease,
             ws_id,
             ws_root: ws_paths.root,
             sock_path,
@@ -259,6 +267,7 @@ fn run_accept_loop(
     home: AetherHome,
     ws_id: String,
     session_token: String,
+    session_id: String,
     shutdown: Arc<AtomicBool>,
 ) {
     let mut workers = Vec::new();
@@ -271,6 +280,7 @@ fn run_accept_loop(
                 let home_c = home.clone();
                 let ws_id_c = ws_id.clone();
                 let token_c = session_token.clone();
+                let sid = session_id.clone();
                 let shutdown_c = Arc::clone(&shutdown);
                 if let Ok(h) = thread::Builder::new()
                     .name("aetherfs-host-conn".into())
@@ -280,6 +290,7 @@ fn run_accept_loop(
                             &home_c,
                             &ws_id_c,
                             &token_c,
+                            &sid,
                             &shutdown_c,
                         );
                     })
@@ -331,6 +342,7 @@ fn handle_connection(
     home: &AetherHome,
     session_ws_id: &str,
     session_token: &str,
+    session_id: &str,
     shutdown: &AtomicBool,
 ) -> Result<(), HostError> {
     if !peer_uid_ok(stream.as_raw_fd()) {
@@ -414,7 +426,7 @@ fn handle_connection(
         }
     };
 
-    let resp = dispatch_request(home, session_ws_id, session_token, &req);
+    let resp = dispatch_request(home, session_ws_id, session_token, session_id, &req);
     write_response_nonblocking(&mut stream, &resp, shutdown);
     Ok(())
 }
@@ -472,6 +484,7 @@ fn dispatch_request(
     home: &AetherHome,
     session_ws_id: &str,
     session_token: &str,
+    session_id: &str,
     req: &HostRequest,
 ) -> HostResponse {
     if !constant_time_eq(req.token.as_bytes(), session_token.as_bytes()) {
@@ -493,7 +506,7 @@ fn dispatch_request(
     }
 
     match req.op.as_str() {
-        "context" | "status" | "checkpoint" | "publish" | "diff" | "delivery_create" => {}
+        "whereami" | "context" | "status" | "checkpoint" | "publish" | "diff" | "delivery_create" => {}
         _ => {
             return HostResponse::policy(
                 "FORBIDDEN_OPERATION",
@@ -506,16 +519,28 @@ fn dispatch_request(
         }
     }
 
-    let mgr = match WorkspaceManager::open(home.clone()) {
-        Ok(m) => m,
-        Err(err) => return map_ws_err(&err),
+    let mgr = match aetherfs_cas::CasStore::open(home.clone()) {
+        Ok(store) => WorkspaceManager::from_store(store.for_managed_request(session_id)),
+        Err(err) => return map_ws_err(&err.into()),
     };
     let p = &req.params;
 
     let result: Result<Value, HostResponse> = (|| match req.op.as_str() {
+        "whereami" => {
+            // Only this connection's pinned identity. The client compares it
+            // with its own physical cwd. Do not resolve caller-supplied paths.
+            let identity = crate::context::workspace_identity(
+                mgr.store().db(), home.root(), session_ws_id, true,
+            ).map_err(|e| map_ws_err(&e))?;
+            serde_json::to_value(identity).map_err(|e| internal_json_err(&e))
+        }
         "context" => {
-            let ctx = build_workspace_context(&mgr, session_ws_id, None).map_err(|e| map_host_error(&e))?;
+            let ctx = build_workspace_context(&mgr, session_ws_id, Some((session_id,))).map_err(|e| map_host_error(&e))?;
             serde_json::to_value(ctx).map_err(|e| internal_json_err(&e))
+        }
+        "status" if p.get("quick").and_then(|v| v.as_bool()) == Some(true) => {
+            let ws = mgr.get_workspace(session_ws_id).map_err(|e| map_ws_err(&e))?;
+            Ok(json!({"quick":true,"workspace_count":1,"workspaces":[ws]}))
         }
         "status" => {
             let detail = mgr.workspace_detail(session_ws_id).map_err(|e| map_ws_err(&e))?;

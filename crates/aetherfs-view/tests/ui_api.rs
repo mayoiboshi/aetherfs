@@ -1270,6 +1270,7 @@ async fn test_12_stage2_delivery_and_artifact_endpoints() {
     let delivery = create_resp.json();
     let did = delivery["delivery"]["delivery_id"].as_str().unwrap().to_string();
     assert_eq!(delivery["artifacts"].as_array().unwrap().len(), 2);
+    assert_eq!(delivery["delivery"]["progress"]["stage"], "frozen");
 
     // GET list + show + unauthenticated rejection.
     let no_auth = bearer_get(srv.addr, &format!("/api/deliveries/{did}"), "wrong-token").await;
@@ -1310,6 +1311,18 @@ async fn test_12_stage2_delivery_and_artifact_endpoints() {
     assert_eq!(preview.status, 200, "body: {}", preview.text());
     assert_eq!(preview.json()["confirmable"], true);
     let plan_id = preview.json()["plan_id"].as_str().unwrap().to_string();
+    let list_url = format!("/api/workspaces/{}/deliveries", fx.ws_id);
+    let detail_url = format!("/api/deliveries/{did}");
+    let checked = bearer_get(srv.addr, &list_url, &srv.token).await.json();
+    let frozen = &checked["deliveries"][0];
+    assert_eq!(frozen["status"], "frozen");
+    assert_eq!(frozen["progress"]["stage"], "planned");
+    assert_eq!(frozen["progress"]["primary"]["target_branch"], branch_name);
+    assert!(frozen["progress"]["primary"].get("plan_json").is_none());
+    let checked_detail = bearer_get(srv.addr, &detail_url, &srv.token).await.json();
+    assert_eq!(checked_detail["delivery"]["progress"], frozen["progress"]);
+    assert_eq!(checked_detail["plans"][0]["git_targets"][0]["target_branch"], branch_name);
+    assert!(git_out(&fx.origin_path, &["branch", "--list", &branch_name]).is_empty());
 
     let confirm = bearer_post(
         srv.addr,
@@ -1336,6 +1349,33 @@ async fn test_12_stage2_delivery_and_artifact_endpoints() {
     assert_eq!(delegated.status, 200, "body: {}", delegated.text());
     assert_eq!(delegated.json()["already_applied"], true);
 
+    let applied = bearer_get(srv.addr, &detail_url, &srv.token).await.json();
+    let target = &applied["plans"][0]["git_targets"][0];
+    assert_eq!(applied["delivery"]["progress"]["stage"], "applied");
+    assert_eq!(applied["delivery"]["progress"]["applied_count"], 1);
+    assert_eq!(target["main_status"], "not_merged");
+    assert_eq!(target["main_commit"], fx.base_commit);
+    assert_eq!(target["target_branch"], branch_name);
+    assert_eq!(target["branch_status"], "unchanged");
+    assert_eq!(target["origin_path"], json!(fx.origin_path));
+    let retry = bearer_post(srv.addr, &format!("{detail_url}/apply/preview"), &srv.token,
+        &json!({"branch":"second-review"})).await;
+    assert_eq!(retry.json()["confirmable"], true);
+    let progress = bearer_get(srv.addr, &list_url, &srv.token).await.json()["deliveries"][0]["progress"].clone();
+    assert_eq!(progress["stage"], "applied");
+    assert_eq!(progress["primary"]["target_branch"], branch_name);
+    assert_eq!(progress["latest_attempt"]["target_branch"], "second-review");
+    // An unrelated re-preview and an external merge must not change the
+    // original receipt. Even a deleted review branch can already be in main.
+    git_out(&fx.origin_path,&["merge","--ff-only",&branch_name]);
+    git_out(&fx.origin_path,&["branch","-d",&branch_name]);
+    git_out(&fx.origin_path,&["pack-refs","--all"]);
+    let after = bearer_get(srv.addr, &detail_url, &srv.token).await.json();
+    let updated = &after["plans"][0]["git_targets"][0];
+    assert_eq!(updated["main_status"], "merged");
+    assert_eq!(updated["branch_status"], "missing");
+    assert_eq!(after["delivery"]["progress"],progress);
+    assert_eq!(after["plans"][0]["plan_id"],plan_id);
     srv.stop().await;
 }
 
@@ -1983,13 +2023,13 @@ async fn test_16_shortcut_links_and_launch_agent_endpoint() {
         srv.addr,
         &format!("/api/workspaces/{}/launch-agent", fx.ws_id),
         &srv.token,
-        &json!({"agent": "claude", "isolated_home": true}),
+        &json!({"agent": "claude", "isolated_home": true, "build_cache": true}),
     )
     .await;
     assert_eq!(claude_launch.status, 200, "body: {}", claude_launch.text());
     let cl = claude_launch.json();
     assert_eq!(cl["agent"], "claude");
-    assert!(cl["command"].as_str().unwrap().contains("--profile 'claude' --isolated-home"));
+    assert!(cl["command"].as_str().unwrap().contains("--profile 'claude' --isolated-home --build-cache"));
     let cl_bin = cl["agent_binary"].as_str().expect("agent_binary in response");
     assert!(cl_bin.ends_with("claude"), "agent_binary: {cl_bin}");
     assert!(
@@ -2185,6 +2225,46 @@ async fn test_18_agents_discovery_sessions_and_multi_launch() {
     assert_eq!(codex_info["supports_resume_deeplink"], true);
     assert_eq!(codex_info["scheme"], "codex://");
 
+    let harness = agents.iter().find(|a| a["id"] == "deepseek").unwrap();
+    assert_eq!(harness["name"], "DeepSeek Harness");
+    assert_eq!(harness["bundle_id"], "com.deepseek.dsh");
+    assert_eq!(harness["scheme"], "dsh://");
+    assert_eq!(harness["default_mode"], "desktop");
+    assert_eq!(harness["supports_cwd_deeplink"], false);
+    assert_eq!(harness["supports_resume_deeplink"], false);
+    assert_eq!(harness["cli_binaries"], json!([]));
+
+    let endpoint = format!("/api/workspaces/{}/launch-agent", fx.ws_id);
+    for body in [
+        json!({"agent":"deepseek","mode":"desktop","session_action":"new"}),
+        json!({"agent":"dsh"}),
+        json!({"agent":"DeepSeek-Harness","mode":"desktop"}),
+    ] {
+        let res = bearer_post(srv.addr, &endpoint, &srv.token, &body).await;
+        assert_eq!(res.status, 200, "body: {}", res.text());
+        let launch = res.json();
+        assert_eq!(launch["mocked"], true);
+        assert_eq!(launch["agent"], "deepseek");
+        assert_eq!(launch["mode"], "desktop");
+        assert_eq!(launch["ws_id"], fx.ws_id);
+        assert_eq!(launch["work_dir"], json!(fx.home.workspaces_dir().join(&fx.ws_id).join("work")));
+        assert_eq!(launch["deeplink"], "dsh://open");
+        assert_eq!(launch["cwd_deeplink_supported"], false);
+        assert!(launch["command"].is_null() && launch["session_id"].is_null());
+        assert!(launch["hint"].as_str().unwrap().contains("DeepSeek Harness"));
+    }
+    for (body, error) in [
+        (json!({"agent":"dsh","mode":"sandbox_cli"}), "DESKTOP_ONLY"),
+        (json!({"agent":"deepseek","binary_path":"/bin/sh"}), "DESKTOP_ONLY"),
+        (json!({"agent":"dsh","isolated_home":true}), "DESKTOP_ONLY"),
+        (json!({"agent":"dsh","allow_write":["."]}), "DESKTOP_ONLY"),
+        (json!({"agent":"dsh","session_action":"resume","session_id":"a"}), "DESKTOP_RESUME_UNSUPPORTED"),
+        (json!({"agent":"dsh","session_id":"stale"}), "DESKTOP_RESUME_UNSUPPORTED"),
+    ] {
+        let res = bearer_post(srv.addr, &endpoint, &srv.token, &body).await;
+        assert_eq!(res.status, 400);
+        assert_eq!(res.json()["code"], error);
+    }
     // Isolated fake CODEX_HOME with a read-only-compatible SQLite `state_5.sqlite`.
     let fake_codex_home = fx.home.root().parent().unwrap().join("fake-codex-home");
     fs::create_dir_all(&fake_codex_home).unwrap();
@@ -2213,6 +2293,19 @@ async fn test_18_agents_discovery_sessions_and_multi_launch() {
             rusqlite::params![cwd_str],
         )
         .unwrap();
+        for (id, name, cwd, archived) in [
+            ("22222222-3333-4444-5555-666666666666", Some("Named task"), cwd_str.as_str(), 0),
+            ("batch", None, cwd_str.as_str(), 0),
+            ("blank", Some("   "), cwd_str.as_str(), 0),
+            ("old", Some("Archived"), cwd_str.as_str(), 1),
+            ("unrelated", Some("Other workspace"), "other/work", 0),
+        ] {
+            conn.execute(
+                "INSERT INTO threads (id, title, name, source, cwd, archived)
+                 VALUES (?1, 'Exec prompt', ?2, 'exec', ?3, ?4)",
+                rusqlite::params![id, name, cwd, archived],
+            ).unwrap();
+        }
     }
     unsafe { std::env::set_var("CODEX_HOME", &fake_codex_home) };
 
@@ -2233,7 +2326,14 @@ async fn test_18_agents_discovery_sessions_and_multi_launch() {
     assert_eq!(codex_sess["title"], "Pinned Task");
     assert_eq!(codex_sess["resumable_desktop"], true);
     assert_eq!(codex_sess["resumable_cli"], true);
-    assert!(!sessions.iter().any(|s| s["session_id"] == "subagent-1"));
+    let named = sessions.iter().find(|s| s["session_id"] == "22222222-3333-4444-5555-666666666666")
+        .expect("named exec task can be continued");
+    assert_eq!(named["title"], "Named task");
+    assert_eq!(named["resumable_cli"], true);
+    assert_eq!(named["resumable_desktop"], true);
+    for hidden in ["subagent-1", "batch", "blank", "old", "unrelated"] {
+        assert!(!sessions.iter().any(|s| s["session_id"] == hidden));
+    }
 
     // 1. codex + desktop + new
     let d_new = bearer_post(
@@ -3169,4 +3269,47 @@ async fn test_22_password_auth_cookie_persistence_and_rotation() {
 
     srv.stop().await;
     srv2.stop().await;
+}
+
+#[tokio::test]
+async fn activity_refresh_and_parallel_snapshot_selection() {
+    let (_guard, fx) = setup_fixture().await;
+    let srv = start_server(fx.home.clone(), None).await;
+    let path = "/api/activity";
+    assert_eq!(raw_http(srv.addr, "GET", path, &[], None).await.status, 401);
+    let activity = bearer_get(srv.addr, path, &srv.token).await;
+    assert_eq!(activity.status, 200);
+    let value = activity.json();
+    assert!(value.get("storage_stats").is_none());
+    assert!(value["workspaces"][0]["revision"].is_string());
+    let mgr = WorkspaceManager::open(fx.home.clone()).unwrap();
+    let ws = mgr.spawn(Default::default()).unwrap();
+    let id = ws.workspace.ws_id;
+    fs::write(ws.paths.work.join("docs/change.md"), "before").unwrap();
+    let snap = mgr.checkpoint(&id, None).unwrap().snapshot.snap_id;
+    fs::write(ws.paths.work.join("docs/change.md"), "after").unwrap();
+    let created = bearer_post(
+        srv.addr,
+        "/api/workspaces/spawn",
+        &srv.token,
+        &json!({"name":"Parallel","source_path":snap}),
+    )
+    .await;
+    assert_eq!(created.status, 200, "{}", created.text());
+    let fork = created.json();
+    let dest = Path::new(fork["spawn"]["paths"]["work"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(dest.join("docs/change.md")).unwrap(),
+        "before"
+    );
+    let info = bearer_get(
+        srv.addr,
+        &format!("/api/workspaces/{id}/delete-preflight"),
+        &srv.token,
+    )
+    .await
+    .json();
+    assert_eq!(info["requires_force"], true);
+    assert_eq!(info["unsaved_files"][0], "docs/change.md");
+    srv.stop().await;
 }

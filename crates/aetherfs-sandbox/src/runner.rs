@@ -91,6 +91,8 @@ pub fn run_in_sandbox(
         .env("TMPDIR", &cfg.tmp_dir)
         .env("TEMP", &cfg.tmp_dir)
         .env("TMP", &cfg.tmp_dir)
+        // zsh uses TMPPREFIX for here-documents even when TMPDIR is set.
+        .env("TMPPREFIX", cfg.tmp_dir.join("zsh"))
         .env("AETHERFS_WS", &cfg.workspace_id)
         .env("AETHERFS_WORK", &cfg.work_dir)
         .env("AETHERFS_OUTPUTS", &cfg.outputs_dir);

@@ -123,6 +123,9 @@ fn stage4_env_base_delta_cas_lossless_and_gc_protected() {
     mgr.store().db().connection().execute("DELETE FROM snapshot_entries WHERE blob_hash LIKE 'env:%'", []).unwrap();
     mgr.store().db().connection().execute("UPDATE workspaces SET env_id = NULL", []).unwrap();
     mgr.store().db().connection().execute("UPDATE workspace_repos SET env_id = NULL", []).unwrap();
+    // Even empty mounts have an independent, snapshot-owned binding.
+    assert!(mgr.store().db().referenced_env_ids().unwrap().contains(&env.env_id));
+    mgr.store().db().connection().execute("DELETE FROM snapshot_bindings", []).unwrap();
     let referenced_after = mgr.store().db().referenced_env_ids().unwrap();
     assert!(!referenced_after.contains(&env.env_id));
 }
@@ -552,4 +555,68 @@ fn stage4_global_space_accounting_honest_no_double_count() {
 
 fn journals_phase(mgr: &WorkspaceManager, id: &str) -> JournalPhase {
     mgr.store().journals().unwrap().read(id).unwrap().unwrap().phase
+}
+
+#[test]
+fn external_env_diff_without_duplicate_cas_and_tamper_detection() {
+    let (tmp, home, mgr) = setup();
+    let deps = tmp.path().join("deps");
+    fs::create_dir(&deps).unwrap();
+    fs::write(deps.join("lib"), "one").unwrap();
+    let env = mgr
+        .store()
+        .build_env_base(
+            "npm",
+            Path::new("unused"),
+            &deps,
+            Path::new("node_modules"),
+            Some("external"),
+        )
+        .unwrap();
+    let ws = mgr
+        .spawn(SpawnRequest {
+            env: EnvMountSpec::EnvId(env.env_id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let id = &ws.workspace.ws_id;
+    let snap = mgr.checkpoint(id, None).unwrap().snapshot.snap_id;
+    assert!(
+        !mgr.store()
+            .blob_path(&aetherfs_cas::hash_bytes(b"one"))
+            .exists()
+    );
+    for to in [snap.as_str(), "live"] {
+        assert!(
+            mgr.diff(id, Some(&snap), Some(to))
+                .unwrap()
+                .files
+                .is_empty()
+        );
+    }
+    fs::write(ws.paths.work.join("node_modules/lib"), "two").unwrap();
+    assert_eq!(
+        mgr.diff(id, Some(&snap), Some("live"))
+            .unwrap()
+            .modified_files,
+        1
+    );
+    fs::write(home.env_base_tree(&env.env_id).join("lib"), "bad").unwrap();
+    assert!(mgr.fork(&snap, None, Default::default()).is_err());
+    assert!(mgr.diff(id, Some(&snap), Some("live")).is_err());
+    assert!(
+        mgr.store()
+            .build_env_base(
+                "npm",
+                Path::new("unused"),
+                &deps,
+                Path::new("node_modules"),
+                Some("external")
+            )
+            .is_err()
+    );
+    assert_eq!(
+        fs::read(ws.paths.work.join("node_modules/lib")).unwrap(),
+        b"two"
+    );
 }

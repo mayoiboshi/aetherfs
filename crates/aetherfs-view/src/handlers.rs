@@ -211,6 +211,7 @@ pub struct LaunchAgentBody {
     pub session_id: Option<String>,
     #[serde(default)]
     pub isolated_home: Option<bool>,
+    pub build_cache: Option<bool>,
     #[serde(default)]
     pub allow_write: Option<Vec<String>>,
 }
@@ -312,7 +313,7 @@ fn urls_to_spawn_source(urls: Vec<String>, rev: Option<String>) -> Option<SpawnS
     Some(SpawnSource::GitUrls { urls, rev })
 }
 
-fn expand_tilde(raw: &str) -> PathBuf {
+pub(crate) fn expand_tilde(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
     if trimmed == "~" || trimmed.starts_with("~/") {
         if let Some(home) = std::env::var_os("HOME") {
@@ -461,6 +462,12 @@ pub(crate) async fn spawn_workspace(
         let is_empty_source = source_from_urls.is_none() && source_path_raw.is_none();
         let source = if let Some(src) = source_from_urls {
             src
+        } else if let Some(snap) = source_path_raw.filter(|s| s.starts_with("snap-") && !s.contains('/') && !Path::new(s).exists()) {
+            if rev.is_some() || include_local {
+                return Err(error_response(StatusCode::BAD_REQUEST, "INVALID_SNAPSHOT_SOURCE",
+                    "A snapshot already specifies its contents".to_string()));
+            }
+            SpawnSource::Snapshot { snap_id: snap.to_owned() }
         } else if let Some(raw_path) = source_path_raw {
             let path = expand_tilde(raw_path);
             if rev.is_some() || is_git_mode {
@@ -514,7 +521,7 @@ pub(crate) fn error_response(
     (status, Json(body)).into_response()
 }
 
-fn workspace_error_response(err: WorkspaceError) -> Response {
+pub(crate) fn workspace_error_response(err: WorkspaceError) -> Response {
     let status = match &err {
         WorkspaceError::NotFound(_) => StatusCode::NOT_FOUND,
         WorkspaceError::UsageError(_) => StatusCode::BAD_REQUEST,
@@ -610,6 +617,73 @@ fn build_project_summaries(
     Ok(out)
 }
 
+/// Bounded sidebar refresh: metadata and fixed paths only. Never walk the
+/// work tree or run Git just because an idle browser tab is visible.
+pub(crate) async fn activity(State(home): State<AetherHome>) -> Result<Json<Value>, Response> {
+    tokio::task::spawn_blocking(move || {
+        use std::os::unix::fs::MetadataExt;
+        let mgr = WorkspaceManager::open(home).map_err(workspace_error_response)?;
+        let mut asset_revisions = std::collections::BTreeMap::new();
+        let mut workspaces = Vec::new();
+        for ws in mgr
+            .list_active_workspaces()
+            .map_err(workspace_error_response)?
+        {
+            let id = &ws.ws_id;
+            let paths = mgr.workspace_paths(id).map_err(workspace_error_response)?;
+            let session = aetherfs_host::read_live_session(&paths.root).filter(|s| &s.ws_id == id);
+            let mut version = blake3::Hasher::new();
+            version.update(ws.updated_at.as_bytes());
+            if let Some(project) = &ws.project_id {
+                if !asset_revisions.contains_key(project) {
+                    let assets = mgr.list_project_assets(project).map_err(workspace_error_response)?;
+                    let revision = blake3::hash(json!(assets).to_string().as_bytes());
+                    asset_revisions.insert(project.clone(), revision);
+                }
+                version.update(asset_revisions[project].as_bytes());
+            }
+            for path in [
+                "INDEX.md",
+                "outputs",
+                "work",
+                "work/STATUS.md",
+                "work/docs",
+                "work/artifacts",
+                "work/inputs",
+                "work/.git/HEAD",
+                "work/.git/index",
+            ] {
+                if let Ok(m) = paths.root.join(path).symlink_metadata() {
+                    version.update(
+                        format!("{path}:{}:{}:{}", m.ino(), m.mtime(), m.mtime_nsec()).as_bytes(),
+                    );
+                }
+            }
+            let mut value = json!(ws);
+            value["revision"] = json!(version.finalize().to_hex().to_string());
+            value["managed"] = json!(session.is_some());
+            value["active_session"] = json!(session);
+            value["health"] = json!({"dir_missing": ws.state=="active" && !paths.work.is_dir()});
+            value["paths"] = json!(paths);
+            workspaces.push(value);
+        }
+        Ok(Json(json!({
+            "workspaces": workspaces,
+            "projects": build_project_summaries(&mgr).map_err(workspace_error_response)?,
+            "shortcuts_dir": read_config(mgr.home()).shortcuts_dir,
+            "effective_shortcuts_dir": external_shortcuts_dir(mgr.home())
+        })))
+    })
+    .await
+    .map_err(|e| {
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "JOIN_ERROR",
+            e.to_string(),
+        )
+    })?
+}
+
 pub(crate) async fn status(
     State(home): State<AetherHome>,
 ) -> Result<Json<Value>, Response> {
@@ -618,7 +692,7 @@ pub(crate) async fn status(
         let storage_stats = mgr.store().storage_stats().map_err(|e| {
             view_error_response(ViewError::Cas(e))
         })?;
-        let space_accounting = mgr.global_space_accounting().map_err(workspace_error_response)?;
+
         let mut workspaces = Vec::new();
         for ws in mgr.list_workspaces().map_err(workspace_error_response)? {
             let detail = mgr
@@ -626,6 +700,8 @@ pub(crate) async fn status(
                 .map_err(workspace_error_response)?;
             workspaces.push(summarize_detail(&detail));
         }
+        let space_accounting = WorkspaceManager::summarize_space(&storage_stats,
+            workspaces.iter().filter(|w| w.workspace.state != "removed").map(|w| &w.space_accounting));
         let env_bases = mgr.store().list_env_bases().map_err(|e| {
             view_error_response(ViewError::Cas(e))
         })?;
@@ -974,9 +1050,10 @@ pub(crate) async fn workspace_detail(
         let detail = mgr
             .workspace_detail(&id)
             .map_err(workspace_error_response)?;
-        let index_md = mgr
-            .render_index_md(&id)
-            .map_err(workspace_error_response)?;
+        let index_md = mgr.index_from_detail(&detail, None);
+        let project_assets = detail.workspace.project_id.as_deref()
+            .map(|id| mgr.list_project_assets(id)).transpose().map_err(workspace_error_response)?
+            .unwrap_or_default();
         let deliverables = mgr
             .list_deliverable_files(&id)
             .map_err(workspace_error_response)?;
@@ -993,8 +1070,10 @@ pub(crate) async fn workspace_detail(
         Ok(Json(json!({
             "detail": detail,
             "index_md": index_md,
+            "project_assets": project_assets,
             "outputs_files": outputs_files,
             "deliverables_files": outputs_files,
+            "artifact_review": mgr.artifact_review_for_files(&id, deliverables).map_err(workspace_error_response)?,
             "status_md": status_md,
             "agents_md_exists": agents_md_exists,
             "managed": managed,
@@ -1010,110 +1089,59 @@ fn build_repo_changes(detail: &WorkspaceDetail) -> Vec<Value> {
     if detail.workspace.state != "active" || !detail.paths.work.is_dir() {
         return Vec::new();
     }
-    let mut repos: Vec<(String, Option<String>, String, Option<String>, Option<String>)> = Vec::new();
-    for b in &detail.workspace_repos {
-        repos.push((
-            b.rel_path.clone(),
-            Some(b.base_commit.clone()),
-            b.origin_path.clone(),
-            b.base_ref.clone(),
-            b.env_id.clone(),
-        ));
+    let mut repos = std::collections::BTreeMap::new();
+    for binding in &detail.workspace_repos {
+        repos.insert(binding.rel_path.as_str(), Some(binding));
     }
-    for r in &detail.git_repos {
-        if !repos.iter().any(|(rel, _, _, _, _)| *rel == r.rel_path) {
-            let base = if r.rel_path == "." {
-                detail.workspace.base_commit.clone()
-            } else {
-                None
-            };
-            repos.push((r.rel_path.clone(), base, String::new(), None, None));
-        }
+    for repo in &detail.git_repos {
+        repos.entry(repo.rel_path.as_str()).or_insert(None);
     }
     if repos.is_empty() && detail.paths.work.join(".git").is_dir() {
-        repos.push((
-            ".".to_string(),
-            detail.workspace.base_commit.clone(),
-            detail.workspace.origin_path.clone(),
-            None,
-            None,
-        ));
+        repos.insert(".", None);
     }
-    repos.sort_by(|a, b| a.0.cmp(&b.0));
-    repos
-        .into_iter()
-        .map(|(rel_path, base_commit, origin_path, base_ref, env_id)| {
+    repos.into_iter().map(|(rel_path, binding)| {
+            let base_commit = binding.map(|b| &b.base_commit)
+                .or_else(|| detail.workspace.base_commit.as_ref().filter(|_| rel_path == "."));
+            let origin_path = binding.map(|b| b.origin_path.as_str()).unwrap_or_else(|| {
+                if rel_path == "." { &detail.workspace.origin_path } else { "" }
+            });
+            let base_ref = binding.and_then(|b| b.base_ref.as_deref());
+            let env_id = binding.and_then(|b| b.env_id.as_deref());
             let dir = if rel_path == "." {
                 detail.paths.work.clone()
             } else {
-                detail.paths.work.join(&rel_path)
+                detail.paths.work.join(rel_path)
             };
             let is_git = dir.join(".git").exists();
             let mut head_commit: Option<String> = None;
             let mut commits_ahead: i64 = 0;
-            let mut changed_set = std::collections::BTreeSet::new();
+            let mut changes = Vec::new();
+            let mut dirty_count = 0;
             if is_git {
-                if let Ok(out) = Command::new("git")
-                    .current_dir(&dir)
-                    .args(["rev-parse", "HEAD"])
-                    .env("GIT_CONFIG_NOSYSTEM", "1")
-                    .output()
-                {
-                    if out.status.success() {
-                        head_commit = Some(String::from_utf8_lossy(&out.stdout).trim().to_string());
-                    }
+                let git = |args: &[&str]| {
+                    let out = Command::new("git").current_dir(&dir)
+                        .args(["-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false"])
+                        .args(args).env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_OPTIONAL_LOCKS","0")
+                        .env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE")
+                        .output().ok()?;
+                    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+                };
+                head_commit = git(&["rev-parse", "HEAD"]);
+                if let Some(base) = base_commit.map(String::as_str).filter(|s| !s.is_empty()) {
+                    commits_ahead = git(&["rev-list", "--count", &format!("{base}..HEAD")])
+                        .and_then(|v| v.parse().ok()).unwrap_or(0);
                 }
-                if let Some(base) = base_commit.as_deref().filter(|s| !s.is_empty()) {
-                    if let Ok(out) = Command::new("git")
-                        .current_dir(&dir)
-                        .args(["rev-list", "--count", &format!("{base}..HEAD")])
-                        .env("GIT_CONFIG_NOSYSTEM", "1")
-                        .output()
-                    {
-                        if out.status.success() {
-                            commits_ahead = String::from_utf8_lossy(&out.stdout)
-                                .trim()
-                                .parse()
-                                .unwrap_or(0);
-                        }
-                    }
-                    if let Ok(out) = Command::new("git")
-                        .current_dir(&dir)
-                        .args(["diff", "--name-only", base])
-                        .env("GIT_CONFIG_NOSYSTEM", "1")
-                        .output()
-                    {
-                        if out.status.success() {
-                            for line in String::from_utf8_lossy(&out.stdout).lines() {
-                                if !line.trim().is_empty() {
-                                    changed_set.insert(line.trim().to_string());
-                                }
-                            }
-                        }
-                    }
-                }
-                if let Ok(out) = Command::new("git")
-                    .current_dir(&dir)
-                    .args(["status", "--porcelain"])
-                    .env("GIT_CONFIG_NOSYSTEM", "1")
-                    .output()
-                {
-                    if out.status.success() {
-                        let porcelain = String::from_utf8_lossy(&out.stdout);
-                        for line in porcelain.lines() {
-                            if line.trim().is_empty() {
-                                continue;
-                            }
-                            if line.starts_with("??") {
-                                changed_set.insert(line[3..].trim().to_string());
-                            } else if base_commit.is_none() {
-                                changed_set.insert(line[3..].trim().to_string());
-                            }
-                        }
-                    }
+                let dirty = aetherfs_workspace::git_change_status_map(&dir, None);
+                dirty_count = dirty.len();
+                let map = aetherfs_workspace::git_change_status_map(&dir, base_commit.map(String::as_str));
+                let mut files: Vec<_> = map.into_iter().collect();
+                files.sort_by(|a, b| a.0.cmp(&b.0));
+                for (path, status) in files {
+                    let work_path = if rel_path == "." { path.clone() } else { format!("{rel_path}/{path}") };
+                    changes.push(json!({"path":work_path, "status":status, "uncommitted":dirty.contains_key(&path)}));
                 }
             }
-            let changed_files = changed_set.len();
+            let changed_files = changes.len();
             json!({
                 "rel_path": rel_path,
                 "origin_path": origin_path,
@@ -1123,11 +1151,99 @@ fn build_repo_changes(detail: &WorkspaceDetail) -> Vec<Value> {
                 "head_commit": head_commit,
                 "commits_ahead": commits_ahead,
                 "changed_files": changed_files,
-                "inherited_local": repos_inherited_local(detail, &rel_path),
+                "uncommitted_files": dirty_count,
+                "changes": changes,
+                "inherited_local": repos_inherited_local(detail, rel_path),
                 "is_git": is_git,
             })
         })
         .collect()
+}
+
+/// Match only repository identity AND baseline. A shared path is a review
+/// hint, never a merge verdict. Called on demand, outside the idle poll.
+pub(crate) async fn overlaps(
+    State(home): State<AetherHome>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, Response> {
+    tokio::task::spawn_blocking(move || {
+        let mgr = WorkspaceManager::open(home).map_err(workspace_error_response)?;
+        let current = mgr.get_workspace(&id).map_err(workspace_error_response)?;
+        let bindings = |ws: &str| {
+            mgr.store()
+                .db()
+                .list_workspace_repos(ws)
+                .map_err(|err| workspace_error_response(err.into()))
+        };
+        let own = bindings(&id)?;
+        let mut rows = vec![];
+        for other in mgr
+            .list_active_workspaces()
+            .map_err(workspace_error_response)?
+        {
+            if other.ws_id == id
+                || other.state != "active"
+                || other.project_id != current.project_id
+            {
+                continue;
+            }
+            for repo in bindings(&other.ws_id)? {
+                if repo.origin_path.is_empty() || repo.base_commit.is_empty() {
+                    continue;
+                }
+                let Some(here) = own.iter().find(|r| {
+                    r.origin_path == repo.origin_path && r.base_commit == repo.base_commit
+                }) else {
+                    continue;
+                };
+                let work = mgr
+                    .workspace_paths(&other.ws_id)
+                    .map_err(workspace_error_response)?
+                    .work;
+                // The home itself may use a volume alias (/var, /tmp or a
+                // user shortcut). Resolve both sides, keeping work/ a real root.
+                if !work.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                    continue;
+                }
+                let Ok(root) = work.canonicalize() else {
+                    continue;
+                };
+                let dir = root.join(&repo.rel_path);
+                if !dir
+                    .join(".git")
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_dir())
+                    || !dir.canonicalize().is_ok_and(|p| p.starts_with(&root))
+                {
+                    continue;
+                }
+                let changes =
+                    aetherfs_workspace::git_change_status_map(&dir, Some(&repo.base_commit));
+                for name in changes.keys() {
+                    let path = |rel: &str| {
+                        if rel == "." {
+                            name.clone()
+                        } else {
+                            format!("{rel}/{name}")
+                        }
+                    };
+                    rows.push(
+                        json!({"path":path(&here.rel_path), "other_path":path(&repo.rel_path),
+                        "ws_id":other.ws_id,"name":other.name,"base_commit":repo.base_commit}),
+                    );
+                }
+            }
+        }
+        Ok(Json(json!({"ws_id":id, "peers":rows})))
+    })
+    .await
+    .map_err(|e| {
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "JOIN_ERROR",
+            e.to_string(),
+        )
+    })?
 }
 
 fn repos_inherited_local(detail: &WorkspaceDetail, rel_path: &str) -> bool {
@@ -1622,7 +1738,8 @@ pub(crate) async fn list_workspace_deliveries(
     tokio::task::spawn_blocking(move || {
         let mgr = WorkspaceManager::open(home).map_err(|e| workspace_error_response(WorkspaceError::from(e)))?;
         let deliveries = mgr.delivery_list(Some(&id)).map_err(workspace_error_response)?;
-        Ok(Json(json!({ "count": deliveries.len(), "deliveries": deliveries })))
+        crate::delivery_status::list(mgr.store().db(), &id, &deliveries)
+            .map(Json).map_err(|e| workspace_error_response(e.into()))
     })
     .await
     .map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
@@ -1632,7 +1749,7 @@ pub(crate) async fn create_workspace_delivery(
     State(home): State<AetherHome>,
     AxumPath(id): AxumPath<String>,
     req: Request,
-) -> Result<Json<aetherfs_workspace::DeliveryDetail>, Response> {
+) -> Result<Json<Value>, Response> {
     let body = parse_optional_body::<DeliveryCreateBody>(req)
         .await?
         .ok_or_else(|| error_response(StatusCode::BAD_REQUEST, "INVALID_BODY", "request body required"))?;
@@ -1646,7 +1763,7 @@ pub(crate) async fn create_workspace_delivery(
             commit_message: body.commit_message,
             branch: body.branch,
         })
-        .map(Json)
+        .map(crate::delivery_status::detail).map(Json)
         .map_err(workspace_error_response)
     })
     .await
@@ -1656,10 +1773,10 @@ pub(crate) async fn create_workspace_delivery(
 pub(crate) async fn get_delivery_detail(
     State(home): State<AetherHome>,
     AxumPath(delivery_id): AxumPath<String>,
-) -> Result<Json<aetherfs_workspace::DeliveryDetail>, Response> {
+) -> Result<Json<Value>, Response> {
     tokio::task::spawn_blocking(move || {
         let mgr = WorkspaceManager::open(home).map_err(|e| workspace_error_response(WorkspaceError::from(e)))?;
-        mgr.delivery_show(&delivery_id).map(Json).map_err(workspace_error_response)
+        mgr.delivery_show(&delivery_id).map(crate::delivery_status::detail).map(Json).map_err(workspace_error_response)
     })
     .await
     .map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
@@ -1883,6 +2000,7 @@ pub(crate) async fn launch_agent(
             session_action: body.session_action,
             session_id: body.session_id,
             isolated_home: body.isolated_home,
+            build_cache: body.build_cache,
             allow_write: body.allow_write,
         };
         crate::agents::launch_agent_for_workspace(home, &id, params).map(Json).map_err(|(status, body)| {

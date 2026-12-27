@@ -163,7 +163,7 @@ fn workspace_delete_busy_and_unsaved_guards_block_without_force() {
     assert_eq!(dirty_err.exit_code(), 3);
     assert_eq!(
         dirty_err.next_command(),
-        Some(format!("afs remove --ws {id} --force").as_str())
+        Some(format!("afs status --ws {id}").as_str())
     );
     assert!(ws.paths.work.join("tracked.txt").exists());
     assert_origin_untouched(&origin, &base_commit);
@@ -366,4 +366,162 @@ fn delete_workspace_journal_crash_recovery_via_repair() {
         serde_json::to_string(&JournalOp::DeleteWorkspace).unwrap(),
         "\"delete_workspace\""
     );
+}
+
+#[test]
+fn ordinary_content_and_imported_scratch_survive_unforced_deletion() {
+    let (tmp, _, mgr) = setup();
+    let plain = tmp.path().join("plain");
+    fs::create_dir_all(plain.join("scratch")).unwrap();
+    fs::write(plain.join("scratch/original"), "keep").unwrap();
+    fs::write(plain.join("remove.txt"), "original").unwrap();
+    let ws = mgr
+        .spawn(SpawnRequest {
+            source: SpawnSource::Dir { source_dir: plain },
+            ..Default::default()
+        })
+        .unwrap();
+    let id = &ws.workspace.ws_id;
+    assert!(
+        mgr.workspace_delete_preflight(id)
+            .unwrap()
+            .can_delete_directly
+    );
+    fs::write(ws.paths.work.join("scratch/original"), "edit").unwrap();
+    fs::write(ws.paths.work.join("docs/design.md"), "unique").unwrap();
+    fs::remove_file(ws.paths.work.join("remove.txt")).unwrap();
+    mgr.checkpoint(id, None).unwrap();
+    let check = mgr.workspace_delete_preflight(id).unwrap();
+    assert!(check.requires_force);
+    for path in ["scratch/original", "docs/design.md", "remove.txt"] {
+        assert!(check.unsaved_files.contains(&path.to_string()));
+    }
+    assert_eq!(
+        mgr.workspace_delete(id, false).unwrap_err().error_code(),
+        "WORKSPACE_HAS_UNSAVED_CHANGES"
+    );
+    assert!(ws.paths.work.join("docs/design.md").is_file());
+    mgr.dehydrate(id).unwrap();
+    assert!(mgr.workspace_delete_preflight(id).unwrap().requires_force);
+    assert!(mgr.workspace_delete(id, false).is_err());
+}
+
+#[test]
+fn project_cascade_checks_ordinary_files_and_skips_only_owned_scratch() {
+    let (_tmp, _, mgr) = setup();
+    let p = mgr
+        .project_create(CreateProjectRequest {
+            name: "docs".into(),
+            root_path: None,
+            description: None,
+            create_default_workspace: true,
+        })
+        .unwrap();
+    let pid = p.project.project_id;
+    let ws = mgr
+        .spawn(SpawnRequest {
+            project_id: Some(pid.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let id = &ws.workspace.ws_id;
+    fs::write(ws.paths.work.join("scratch/temp"), "disposable").unwrap();
+    assert!(
+        mgr.workspace_delete_preflight(id)
+            .unwrap()
+            .can_delete_directly
+    );
+    fs::write(ws.paths.work.join("docs/design.md"), "important").unwrap();
+    assert_eq!(
+        mgr.project_delete(&pid, true, false)
+            .unwrap_err()
+            .error_code(),
+        "WORKSPACE_HAS_UNSAVED_CHANGES"
+    );
+    assert_eq!(mgr.project_show(&pid).unwrap().workspaces.len(), 2);
+    assert!(ws.paths.work.join("docs/design.md").exists());
+}
+
+#[test]
+fn delete_repair_uses_rename_intent_and_transaction_marker() {
+    let (_tmp, home, mgr) = setup();
+    for committed in [false, true] {
+        let ws = mgr.spawn(Default::default()).unwrap();
+        let id = &ws.workspace.ws_id;
+        let op = format!("del-ws-{id}-test");
+        let q = home.quarantine_dir().join(&op);
+        let mut j = JournalEntry::new(JournalOp::DeleteWorkspace, &op);
+        j.db_row_id = Some(id.clone());
+        j.target_path = Some(ws.paths.root.clone());
+        j.quarantine_path = Some(q.clone());
+        if committed {
+            j.phase = JournalPhase::Prepared;
+        }
+        mgr.store().journals().unwrap().write(&mut j).unwrap();
+        fs::rename(&ws.paths.root, &q).unwrap();
+        if committed {
+            mgr.store()
+                .db()
+                .delete_workspace_recorded(id, Some(&op))
+                .unwrap();
+        }
+        for _ in 0..2 {
+            assert!(mgr.store().repair().unwrap().errors.is_empty());
+            assert!(!q.exists());
+            assert_eq!(ws.paths.root.exists(), !committed);
+            assert_eq!(mgr.get_workspace(id).is_ok(), !committed);
+        }
+    }
+}
+
+#[test]
+fn identical_imports_share_a_baseline_and_report_modified_dependencies() {
+    let (tmp, _, mgr) = setup();
+    let origin = tmp.path().join("generic");
+    let dep = tmp.path().join("dependencies");
+    fs::create_dir(&origin).unwrap();
+    fs::create_dir(&dep).unwrap();
+    fs::write(origin.join("package-lock.json"), "{}").unwrap();
+    fs::write(dep.join("x"), "lib").unwrap();
+    let env = mgr
+        .store()
+        .build_env_base(
+            "npm",
+            &origin.join("package-lock.json"),
+            &dep,
+            Path::new("node_modules"),
+            None,
+        )
+        .unwrap();
+    let create = || {
+        mgr.spawn(SpawnRequest {
+            source: SpawnSource::Dir {
+                source_dir: origin.clone(),
+            },
+            env: EnvMountSpec::EnvId(env.env_id.clone()),
+            no_scaffold: true,
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let a = create();
+    let b = create();
+    let count = || {
+        mgr.store()
+            .db()
+            .connection()
+            .query_row("SELECT COUNT(*) FROM import_manifests", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(count(), 1);
+    mgr.workspace_delete(&a.workspace.ws_id, false).unwrap();
+    assert_eq!(count(), 1);
+    fs::write(b.paths.work.join("node_modules/x"), "mod").unwrap();
+    let check = mgr.workspace_delete_preflight(&b.workspace.ws_id).unwrap();
+    assert!(check.requires_force);
+    assert_eq!(check.unsaved_files, vec!["node_modules/x"]);
+    mgr.workspace_delete(&b.workspace.ws_id, true).unwrap();
+    assert_eq!(count(), 0);
 }

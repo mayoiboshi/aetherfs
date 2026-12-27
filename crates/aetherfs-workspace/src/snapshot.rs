@@ -62,8 +62,8 @@ impl WorkspaceManager {
             return Err(WorkspaceError::PolicyRefusal {
                 code: "WORKSPACE_DEHYDRATED",
                 message: format!("cannot checkpoint workspace in `{}` state", ws.state),
-                recovery: format!("Run `afs rehydrate {ws_id}` to make the workspace active again"),
-                next_command: Some(format!("afs rehydrate {ws_id}")),
+                recovery: format!("Run `afs rehydrate --ws {ws_id}` to make the workspace active again"),
+                next_command: Some(format!("afs rehydrate --ws {ws_id}")),
             });
         }
         let paths = self.workspace_paths(ws_id)?;
@@ -73,6 +73,7 @@ impl WorkspaceManager {
             )));
         }
 
+        let mounts = self.check_live_assets(ws_id)?;
         let skip_scratch = self.managed_scratch(ws_id, &paths.work)?;
         let mut parent_hashes = BTreeMap::new();
         let mut reusable = None;
@@ -92,10 +93,11 @@ impl WorkspaceManager {
                 }
             }
         }
-        let tx = self.store.db().snapshot_transaction()?;
+        let shared_manifest = reusable.is_some();
+        let mut pending = std::collections::HashMap::new();
         let captured = match reusable {
             Some(entries) => entries,
-            None => self.capture(ws_id, &paths.work, &paths.outputs, skip_scratch)?,
+            None => self.capture(ws_id, &paths.work, &paths.outputs, skip_scratch, &mut pending)?,
         };
         let (mut git, mut entries): (Vec<_>, Vec<_>) = captured.into_iter().partition(|e| {
             e.scope == "work" && e.rel_path.split('/').any(|p| p == ".git")
@@ -135,12 +137,25 @@ impl WorkspaceManager {
                 next_command: None,
             });
         }
-        self.store.db().commit_snapshot_with_scratch(tx, &snap_rec, &entries, &git, Some(skip_scratch))?;
+        self.validate_asset_entries(&mounts, &entries)?;
+        self.check_live_assets(ws_id)?;
+        // Hash, clone, fsync and verify before acquiring SQLite's single writer.
+        // The workspace lease excludes GC until the transaction is durable.
+        let db = self.store.db();
+        let tx = db.snapshot_transaction()?;
+        let write_start = std::time::Instant::now();
+        db.insert_staged_blobs(pending.into_values())?;
+        let owner = if shared_manifest { ws.head_snapshot_id.as_deref() } else { None };
+        db.commit_manifest(tx, &snap_rec, &entries, &git, Some(skip_scratch), owner)?;
+        let write_lock_us = write_start.elapsed().as_micros() as u64;
         self.refresh_index_md(ws_id)?;
 
         Ok(CheckpointResult {
             snapshot: snap_rec,
             entries_count: entries.len(),
+            shared_manifest,
+            asset_ids: mounts.into_iter().map(|a|a.asset_id).collect(),
+            write_lock_us,
             reused_blobs,
             new_blobs,
         })
@@ -321,7 +336,9 @@ impl WorkspaceManager {
         let snap = self.store.db().get_snapshot(snap_id)?.ok_or_else(|| {
             WorkspaceError::NotFound(format!("snapshot `{snap_id}` not found"))
         })?;
-        let src_ws = self.get_workspace(&snap.ws_id)?;
+        let _source = self.workspace_guard(&snap.ws_id, false)?;
+        let mut src_ws = self.get_workspace(&snap.ws_id)?;
+        let repos = self.store.db().restore_binding(&mut src_ws, snap_id)?;
 
         let ws_id = self.allocate_ws_id()?;
         let paths = self.workspace_paths(&ws_id)?;
@@ -381,13 +398,14 @@ impl WorkspaceManager {
             if let Some(identity) = scratch {
                 self.store.db().set_scratch_identity(&ws_id, Some(&identity))?;
             }
-            for mut wr in self.store.db().list_workspace_repos(&src_ws.ws_id)? {
+            for mut wr in repos {
                 wr.ws_id = ws_id.clone();
                 wr.created_at = now_rfc3339();
                 wr.updated_at = wr.created_at.clone();
                 self.store.db().insert_workspace_repo(&wr)?;
             }
 
+            self.record_import(&ws_id, Some(&src_ws.ws_id))?;
             self.insert_snapshot_copy(
                 &ws_id,
                 snap_id,
@@ -760,6 +778,7 @@ impl WorkspaceManager {
             )));
         }
 
+        let _lease = self.workspace_guard(ws_id, false)?;
         let view_dir = self.home().views_dir().join(format!("{ws_id}-{snap_id}"));
         let marker = view_dir.join(".READONLY_SNAPSHOT");
         if view_dir.is_dir() && marker.is_file() {
@@ -776,6 +795,7 @@ impl WorkspaceManager {
         fs::create_dir_all(&staging)?;
 
         let entries = self.store.db().list_snapshot_entries(snap_id, None)?;
+        self.validate_asset_entries(&self.store.db().snapshot_assets(snap_id)?, &entries)?;
         let build = (|| -> Result<(), WorkspaceError> {
             fs::create_dir_all(staging.join("work"))?;
             fs::create_dir_all(staging.join("outputs"))?;
@@ -897,6 +917,7 @@ impl WorkspaceManager {
         outputs_dst: &Path,
     ) -> Result<usize, WorkspaceError> {
         let entries = self.complete_entries(snap_id)?;
+        self.validate_asset_entries(&self.store.db().snapshot_assets(snap_id)?, &entries)?;
         fs::create_dir_all(work_dst)?;
         fs::create_dir_all(outputs_dst)?;
 
@@ -1000,6 +1021,7 @@ impl WorkspaceManager {
             entry.snap_id.clone_from(&new_snap_id);
         }
         let tx = self.store.db().snapshot_transaction()?;
+        self.store.db().restore_asset_bindings(new_ws_id, from_snap_id)?;
         let managed = self.store.db().snapshot_scratch_policy(from_snap_id)?;
         self.store.db().commit_snapshot_with_scratch(tx, &rec, &entries, &git, managed)?;
         Ok(new_snap_id)

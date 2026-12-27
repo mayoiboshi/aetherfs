@@ -32,6 +32,10 @@ pub enum Command {
     #[command(visible_alias = "rm")]
     Remove(RemoveArgs),
 
+    /// Share read-only project assets via inputs/ without snapshotting their contents.
+    #[command(visible_alias = "assets", subcommand)]
+    Asset(AssetCommand),
+
     /// Manage lockfile dependency environment bases.
     Env(EnvArgs),
 
@@ -53,6 +57,17 @@ pub enum Command {
     /// Launch Antigravity (agy) in a managed sandbox for an active workspace (auto-detects workspace if omitted).
     #[command(alias = "antigravity")]
     Agy(QuickAgentArgs),
+
+    /// Open DeepSeek Harness Desktop and print the working folder to select in the app.
+    #[command(visible_aliases = ["deepseek", "deepseek-harness"])]
+    Dsh {
+        /// Workspace ID or name (defaults to the current or sole active workspace).
+        #[arg(value_name = "WORKSPACE")]
+        workspace: Option<String>,
+        /// Explicit workspace ID or name.
+        #[arg(long, value_name = "ID_OR_NAME", conflicts_with = "workspace")]
+        ws: Option<String>,
+    },
 
     /// Snapshot work/ and outputs/ into the CAS.
     Checkpoint(CheckpointArgs),
@@ -86,6 +101,13 @@ pub enum Command {
 
     /// Show workspace or overall AetherFS status.
     Status(StatusArgs),
+
+    /// Identify the active workspace containing this physical working directory.
+    Whereami {
+        /// Require the full expected workspace ID. A mismatch exits with status 3.
+        #[arg(long, visible_alias = "ws", value_name = "WS_ID")]
+        expect: Option<String>,
+    },
 
     /// Show structured task context (goal, progress, baselines, checkpoint, delivery, next steps).
     Context(ContextArgs),
@@ -366,6 +388,10 @@ pub struct RunArgs {
     #[arg(long)]
     pub isolated_home: bool,
 
+    /// Route Cargo target files to disposable, workspace-local storage outside snapshots.
+    #[arg(long)]
+    pub build_cache: bool,
+
     /// Additional path allowed to be written inside the sandbox (repeatable).
     #[arg(long = "allow-write", value_name = "PATH")]
     pub allow_write: Vec<PathBuf>,
@@ -388,6 +414,10 @@ pub struct QuickAgentArgs {
     /// Isolate HOME to `<ws>/.agent-home`
     #[arg(long)]
     pub isolated_home: bool,
+
+    /// Route Cargo target files to disposable, workspace-local storage outside snapshots.
+    #[arg(long)]
+    pub build_cache: bool,
 
     /// Additional path allowed to be written inside the sandbox (repeatable)
     #[arg(long = "allow-write", value_name = "PATH")]
@@ -607,6 +637,9 @@ pub enum AuthCommand {
 
 #[derive(Debug, clap::Args)]
 pub struct StatusArgs {
+    /// List workspace metadata without scanning files or computing disk usage.
+    #[arg(long, conflicts_with = "ws")]
+    pub quick: bool,
     #[arg(long, value_name = "ID")]
     pub ws: Option<String>,
 }
@@ -637,4 +670,43 @@ pub struct GcArgs {
 
     #[arg(long)]
     pub include_env: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AssetCommand {
+    /// Import a self-contained folder or file once into a project.
+    Import {
+        #[arg(long)] project: String,
+        source: PathBuf,
+        #[arg(long)] name: Option<String>,
+    },
+    /// List the library of a project or mounts of a workspace.
+    List {
+        #[arg(long, required_unless_present = "ws", conflicts_with = "ws")] project: Option<String>,
+        #[arg(long, required_unless_present = "project")] ws: Option<String>,
+    },
+    /// Mount under inputs/<asset name> in one active workspace.
+    Mount {
+        #[arg(long)] ws: String,
+        asset_id: String,
+    },
+    /// Remove only the workspace link, preserving history.
+    Unmount {
+        #[arg(long)] ws: String,
+        asset_id: String,
+    },
+    /// Explicitly read and verify every byte against the original digest.
+    Verify {
+        #[arg(long)] project: String,
+        asset_id: String,
+        /// After an offline restore at the original path, accept a new file identity only on full digest match.
+        #[arg(long)] rebind: bool,
+    },
+    /// Permanently remove an unreferenced library copy.
+    #[command(visible_alias = "rm")]
+    Remove {
+        #[arg(long)] project: String,
+        asset_id: String,
+        #[arg(long)] confirm: bool,
+    },
 }

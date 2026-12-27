@@ -75,7 +75,7 @@ pub(crate) fn create_layout(
 - `inputs/`：外部提供的只读输入资料。请视为只读参考，不要修改或覆盖原始输入。
 - `docs/`：设计文档、调研笔记、方案说明与过程文档。
 - `repos/`：放置克隆或关联的代码仓库（每个子目录可是独立 Git 仓库；AetherFS 会自动发现它们）。
-- `artifacts/`：面向人类的最终交付物目录（报告、补丁、导出数据、图表等）。完成后用 `afs publish --ws <ID> <相对路径>` 发布并登记。
+- `artifacts/`：面向人类的最终交付物目录（报告、补丁、导出数据、图表等）。完成后用 `afs publish --ws <ID> --title <标题> <相对路径>` 发布并登记。
 - `<ws_root>/outputs/`：兼容保留的旧版交付物目录；新交付优先放在 `work/artifacts/`（发布时优先读取 `artifacts/`，找不到再回退 `outputs/`）。
 - `scratch/`  {scratch_note}
 

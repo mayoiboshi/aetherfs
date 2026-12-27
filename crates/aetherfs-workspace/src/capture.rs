@@ -1,4 +1,6 @@
 use std::fs;
+use std::collections::HashMap;
+use aetherfs_cas::BlobRecord;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -85,6 +87,7 @@ impl WorkspaceManager {
     /// Freeze both scopes before hashing. Re-read live contents to detect concurrent writers.
     pub(crate) fn capture(
         &self, ws_id: &str, work: &Path, outputs: &Path, skip_scratch: bool,
+        pending: &mut HashMap<String, BlobRecord>,
     ) -> Result<Vec<SnapshotEntry>, WorkspaceError> {
         let env_mounts = self.env_mounts_for_workspace(ws_id)?;
         let stage = tempfile::Builder::new().prefix("capture-").tempdir_in(self.home().tmp_dir())?;
@@ -98,7 +101,7 @@ impl WorkspaceManager {
             }
         }
         check_git_layout(&frozen)?;
-        let entries = self.scan_entries(&frozen, &out, true, &env_mounts, skip_scratch)?;
+        let entries = self.scan_entries(&frozen, &out, Some(pending), &env_mounts, skip_scratch)?;
         aetherfs_apfs::fsync_dir(&self.home().cas_dir())?;
         if let Some(hash) = entries
             .iter()
@@ -147,7 +150,7 @@ impl WorkspaceManager {
                     next_command: None,
                 });
             }
-            return Ok(hash_file(&p)?);
+            return Ok(self.store.verify_env_file(&env_id, &subpath)?);
         }
         Ok(blob_hash.to_string())
     }
@@ -155,7 +158,7 @@ impl WorkspaceManager {
     pub(crate) fn verify_entries(
         &self, work: &Path, outputs: &Path, expected: &[SnapshotEntry], skip_scratch: bool,
     ) -> Result<(), WorkspaceError> {
-        let live = self.scan_entries(work, outputs, false, &[], skip_scratch)?;
+        let live = self.scan_entries(work, outputs, None, &[], skip_scratch)?;
         if live.len() != expected.len() {
             return Err(refuse("WORKSPACE_CHANGED", work));
         }
@@ -169,7 +172,11 @@ impl WorkspaceManager {
             };
             if a.scope != b.scope || a.rel_path != b.rel_path || a.kind != b.kind
                 || a.blob_hash != expected_hash || a.symlink_target != b.symlink_target
-                || a.mode != b.mode || (a.kind == "file" &&
+                // Symlink creation permissions depend on the caller's umask.
+                // For library mounts, exact target and sealed root identity matter.
+                || (a.mode != b.mode && !(a.kind == "symlink" && a.symlink_target.as_ref()
+                    .is_some_and(|t| Path::new(t).starts_with(self.home().assets_dir()))))
+                || (a.kind == "file" &&
                     (a.mtime_secs, a.mtime_nanos) != (b.mtime_secs, b.mtime_nanos))
             {
                 return Err(refuse("WORKSPACE_CHANGED", work));
@@ -179,7 +186,7 @@ impl WorkspaceManager {
     }
 
     fn scan_entries(
-        &self, work: &Path, outputs: &Path, persist: bool, env_mounts: &[EnvMount], skip_scratch: bool,
+        &self, work: &Path, outputs: &Path, mut pending: Option<&mut HashMap<String, BlobRecord>>, env_mounts: &[EnvMount], skip_scratch: bool,
     ) -> Result<Vec<SnapshotEntry>, WorkspaceError> {
         let mut entries = Vec::new();
         for (scope, root) in [("work", work), ("outputs", outputs)] {
@@ -212,7 +219,7 @@ impl WorkspaceManager {
                 } else if meta.is_file() {
                     e.kind = "file".into();
                     e.size_bytes = meta.len() as i64;
-                    e.blob_hash = Some(if persist {
+                    e.blob_hash = Some(if let Some(rows) = pending.as_deref_mut() {
                         let env_ref = if scope == "work" && !git {
                             self.match_env_ref(full, &e.rel_path, e.mode, e.size_bytes, env_mounts)?
                         } else {
@@ -220,7 +227,7 @@ impl WorkspaceManager {
                         };
                         match env_ref {
                             Some(r) => r,
-                            None => self.store.put_snapshot_file(full)?.hash,
+                            None => self.store.stage_snapshot_file(full, rows)?,
                         }
                     } else {
                         hash_file(full)?
@@ -261,7 +268,9 @@ impl WorkspaceManager {
         {
             return Ok(None);
         }
-        let env_hash = hash_file(&env_file)?;
+        // Compare against the immutable digest now. The final, independent
+        // verification reads the actual backing bytes before committing.
+        let env_hash = self.store.env_content_hash(&mount.env_id, subpath)?;
         let live_hash = hash_file(full)?;
         if env_hash != live_hash {
             return Ok(None);

@@ -390,3 +390,141 @@ fn git_candidates_are_the_exact_frozen_code_view_including_utf8() {
     );
     assert!(!view.path.join("local.cache").exists());
 }
+
+#[test]
+fn published_and_git_versions_are_distinct_and_frozen() {
+    let (tmp, _, mgr) = setup();
+    for existing in [false, true] {
+        let repo = tmp.path().join(format!("original-{existing}"));
+        init_git_repo(&repo);
+        if existing {
+            fs::create_dir(repo.join("artifacts")).unwrap();
+            fs::write(repo.join("artifacts/report.md"), "original").unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-m", "project artifact"]);
+        }
+        let ws = mgr
+            .spawn(SpawnRequest {
+                source: SpawnSource::Git {
+                    repo_path: repo.clone(),
+                    rev: None,
+                },
+                ..Default::default()
+            })
+            .unwrap();
+        let id = &ws.workspace.ws_id;
+        fs::create_dir_all(&ws.paths.artifacts_dir).unwrap();
+        fs::write(ws.paths.work.join("code.txt"), "code").unwrap();
+        let report = ws.paths.artifacts_dir.join("report.md");
+        fs::write(&report, "published").unwrap();
+        mgr.publish(PublishRequest {
+            ws_id: id.clone(),
+            rel_path: "report.md".into(),
+            title: Some("report".into()),
+            kind: None,
+            summary: None,
+        })
+        .unwrap();
+        fs::write(&report, "draft").unwrap();
+        let live = mgr.artifact_review(id).unwrap();
+        let detail = freeze(&mgr, &ws);
+        assert_eq!(live, detail.artifact_review);
+        assert_eq!(live[0].in_git, existing);
+        assert_eq!(live[0].version_num, Some(1));
+        assert_ne!(live[0].draft_hash, live[0].export_hash);
+        assert_eq!(fs::read_to_string(&report).unwrap(), "draft");
+        fs::write(&report, "later").unwrap();
+        let did = &detail.delivery.delivery_id;
+        let pr = preview(&mgr, &detail, None);
+        assert_eq!(pr.artifact_review, live);
+        mgr.apply_delivery_confirm(did, &pr.plan_id.unwrap())
+            .unwrap();
+        let names = git(&repo, &["ls-tree", "-r", "--name-only", "review"]);
+        assert_eq!(names.contains("artifacts/report.md"), existing);
+        if existing {
+            assert_eq!(git(&repo, &["show", "review:artifacts/report.md"]), "draft");
+        }
+        let target = tmp.path().join(format!("export-{existing}"));
+        let dir = preview(&mgr, &detail, Some(target.clone()));
+        assert_eq!(dir.artifact_review, live);
+        mgr.apply_delivery_confirm(did, &dir.plan_id.unwrap())
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(target.join("report.md")).unwrap(),
+            "published"
+        );
+    }
+}
+
+#[test]
+fn delivery_status_uses_applied_repos_and_frozen_candidate_not_branch_tip() {
+    let (tmp, _, m) = setup();
+    let root = tmp.path().join("suite");
+    let a = root.join("first");
+    let b = root.join("second");
+    let base = init_git_repo(&a);
+    init_git_repo(&b);
+    init_git_repo(&root.join("unchanged"));
+    let ws = m
+        .spawn(SpawnRequest {
+            source: SpawnSource::Dir {
+                source_dir: root.clone(),
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    for rel in ["first", "second"] {
+        fs::write(ws.paths.work.join(rel).join("patch"), b"new").unwrap();
+    }
+    let d = freeze(&m, &ws);
+    let did = &d.delivery.delivery_id;
+    let plan = preview(&m, &d, None).plan_id.unwrap();
+    m.apply_delivery_confirm(did, &plan).unwrap();
+    let detail = m.delivery_show(did).unwrap();
+    let check = || detail.git_destinations(&detail.plans[0]);
+    assert_eq!(check().len(), 2);
+    assert!(check().iter().all(|r| r.main_status == "not_merged"));
+    // Moving the branch back to main does not merge the frozen changes.
+    git(&a, &["branch", "--force", "review", &base]);
+    let first = check().into_iter().find(|r| r.rel_path == "first").unwrap();
+    assert_eq!(first.main_status, "not_merged");
+    assert_eq!(first.branch_status, "moved");
+    git(
+        &a,
+        &[
+            "merge",
+            "--no-ff",
+            "-m",
+            "reviewed",
+            &first.candidate_commit,
+        ],
+    );
+    git(&b, &["branch", "-m", "main", "trunk"]);
+    let results = check();
+    assert_eq!(
+        results
+            .iter()
+            .find(|r| r.rel_path == "first")
+            .unwrap()
+            .main_status,
+        "merged"
+    );
+    assert_eq!(
+        results
+            .iter()
+            .find(|r| r.rel_path == "second")
+            .unwrap()
+            .main_status,
+        "no_main"
+    );
+    fs::rename(&b, root.join("old-repo")).unwrap();
+    init_git_repo(&b);
+    assert_eq!(
+        check()
+            .into_iter()
+            .find(|r| r.rel_path == "second")
+            .unwrap()
+            .main_status,
+        "unknown"
+    );
+}

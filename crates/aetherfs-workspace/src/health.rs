@@ -188,6 +188,7 @@ impl WorkspaceManager {
         #[derive(PartialEq, Eq)]
         struct Sig {
             kind: String,
+            target: Option<String>,
             size: i64,
             mode: i64,
             mtime_secs: i64,
@@ -203,6 +204,7 @@ impl WorkspaceManager {
                 e.rel_path.clone(),
                 Sig {
                     kind: e.kind.clone(),
+                    target: e.symlink_target.clone(),
                     size: e.size_bytes,
                     mode: e.mode,
                     mtime_secs: e.mtime_secs,
@@ -243,6 +245,9 @@ impl WorkspaceManager {
             let mode = meta.mode() & 0o7777;
             let sig = Sig {
                 kind: kind.to_string(),
+                target: if kind == "symlink" {
+                    Some(std::fs::read_link(item.path())?.to_string_lossy().into_owned())
+                } else { None },
                 size: meta.len() as i64,
                 mode: mode as i64,
                 mtime_secs: meta.mtime(),
@@ -252,7 +257,8 @@ impl WorkspaceManager {
             match expected.get(&rel) {
                 None => return Ok(true),
                 Some(exp) => {
-                    if exp.kind != sig.kind || exp.mode != sig.mode {
+                    let mount = exp.target.as_deref().is_some_and(|t| Path::new(t).starts_with(self.home().assets_dir()));
+                    if exp.kind != sig.kind || exp.target != sig.target || (!mount && exp.mode != sig.mode) {
                         return Ok(true);
                     }
                     if sig.kind == "file" {

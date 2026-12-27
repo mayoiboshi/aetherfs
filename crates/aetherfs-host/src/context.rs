@@ -4,12 +4,57 @@ use std::path::Path;
 use aetherfs_cas::{ArtifactRecord, DeliveryRecord, ProjectRecord, SnapshotRecord, WorkspaceRepoRecord};
 use serde::{Deserialize, Serialize};
 
-use aetherfs_workspace::{DetectedGitRepo, InheritedChange, WorkspaceManager};
+use aetherfs_workspace::{DetectedGitRepo, InheritedChange, WorkspaceError, WorkspaceManager};
 
 use crate::HostError;
 
+/// Minimal authoritative identity for a shell. No repository discovery or
+/// file enumeration is needed to check a working directory.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct WorkspaceIdentity {
+    pub ws_id: String,
+    pub name: String,
+    pub project_id: Option<String>,
+    pub project_name: Option<String>,
+    pub work_dir: std::path::PathBuf,
+    pub head_snapshot_id: Option<String>,
+    pub managed: bool,
+    pub managed_writer_active: bool,
+}
+
+pub fn workspace_identity(
+    db: &aetherfs_cas::MetaDb, home: &Path, id: &str, managed: bool,
+) -> Result<WorkspaceIdentity, WorkspaceError> {
+    let ws = db.get_workspace(id)?
+        .ok_or_else(|| WorkspaceError::NotFound(format!("workspace {id}")))?;
+    let root = home.join("workspaces").join(id);
+    let work_dir = root.join("work");
+    if ws.state != "active" || !work_dir.is_dir() || work_dir.canonicalize()? != work_dir {
+        return Err(WorkspaceError::PolicyRefusal {
+            code: "WORKSPACE_MISMATCH",
+            message: format!("Workspace {id} is inactive, missing or redirected"),
+            recovery: "Confirm the active workspace and reopen its work folder.".into(),
+            next_command: None,
+        });
+    }
+    let project_name = ws.project_id.as_deref().map(|pid| db.get_project(pid))
+        .transpose()?.flatten().map(|p| p.name);
+    Ok(WorkspaceIdentity {
+        ws_id: ws.ws_id,
+        name: ws.name,
+        project_id: ws.project_id,
+        project_name,
+        work_dir,
+        head_snapshot_id: ws.head_snapshot_id,
+        managed,
+        managed_writer_active: managed || read_live_session(&root).is_some_and(|s| s.ws_id == id),
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceContext {
+    #[serde(default)]
+    pub mounted_assets: Vec<aetherfs_cas::ProjectAsset>,
     pub ws_id: String,
     pub name: String,
     pub state: String,
@@ -33,8 +78,9 @@ pub fn build_workspace_context(
     ws_id: &str,
     managed_override: Option<(&str,)>,
 ) -> Result<WorkspaceContext, HostError> {
-    let detail = mgr.workspace_detail(ws_id)?;
-    let paths = &detail.paths;
+    let ws = mgr.get_workspace(ws_id)?;
+    let paths = mgr.workspace_paths(ws_id)?;
+    let db = mgr.store().db();
     let live_session = read_live_session(&paths.root).filter(|s| s.ws_id == ws_id);
 
     let (managed, session_id) = match managed_override {
@@ -63,22 +109,35 @@ pub fn build_workspace_context(
     });
     let parsed = status_md.as_deref().map(parse_status_md);
 
-    let project = match detail.workspace.project_id.as_deref() {
+    let project = match ws.project_id.as_deref() {
         Some(pid) => mgr.store().db().get_project(pid)?,
         None => None,
     };
 
-    let latest_checkpoint = detail
-        .snapshots
-        .last()
-        .cloned()
-        .or_else(|| {
-            detail
-                .workspace
-                .head_snapshot_id
-                .as_deref()
-                .and_then(|id| mgr.store().db().get_snapshot(id).ok().flatten())
+    // After a rollback the most recently *created* checkpoint may be newer
+    // than the active HEAD. Agents need the version they are working against.
+    let latest_checkpoint = ws
+        .head_snapshot_id
+        .as_deref()
+        .map(|id| db.get_snapshot(id))
+        .transpose()?
+        .flatten();
+    let mut git_repos = if ws.state == "active" && paths.work.is_dir() {
+        aetherfs_workspace::discover_git_repos(
+            &paths.work,
+            (!ws.origin_path.is_empty()).then(|| Path::new(&ws.origin_path)),
+        )
+    } else {
+        Vec::new()
+    };
+    let baselines = db.list_workspace_repos(ws_id)?;
+    for repo in &mut git_repos {
+        repo.has_origin_counterpart |= baselines.iter().any(|b| {
+            b.rel_path == repo.rel_path
+                && !b.origin_path.is_empty()
+                && Path::new(&b.origin_path).join(".git").exists()
         });
+    }
 
     let latest_delivery = mgr
         .store()
@@ -89,25 +148,29 @@ pub fn build_workspace_context(
         .last();
 
     Ok(WorkspaceContext {
-        ws_id: detail.workspace.ws_id.clone(),
-        name: detail.workspace.name.clone(),
-        state: detail.workspace.state.clone(),
+        mounted_assets: db.workspace_assets(ws_id)?,
+        ws_id: ws.ws_id.clone(),
+        name: ws.name.clone(),
+        state: ws.state.clone(),
         managed,
         session_id,
         project,
         goal: parsed.as_ref().and_then(|p| p.goal.clone()),
-        progress: parsed.as_ref().map(|p| p.progress.clone()).unwrap_or_default(),
+        progress: parsed
+            .as_ref()
+            .map(|p| p.progress.clone())
+            .unwrap_or_default(),
         next_steps: parsed
             .as_ref()
             .map(|p| p.next_steps.clone())
             .unwrap_or_default(),
         status_md,
-        baselines: detail.workspace_repos,
-        git_repos: detail.git_repos,
-        inherited_changes: detail.inherited_changes,
+        baselines,
+        git_repos,
+        inherited_changes: serde_json::from_str(&ws.inherited_changes_json).unwrap_or_default(),
         latest_checkpoint,
         latest_delivery,
-        published_artifacts: detail.artifacts,
+        published_artifacts: db.list_artifacts(Some(ws_id))?,
     })
 }
 

@@ -65,6 +65,22 @@ impl WorkspaceManager {
         Ok((maintenance, lease))
     }
 
+    /// A single managed writer, independent of the shared lifecycle lease.
+    pub fn writer_guard(&self, id: &str) -> Result<aetherfs_apfs::OperationLock, WorkspaceError> {
+        let paths = self.workspace_paths(id)?;
+        let path = paths.meta.join("writer.lock");
+        aetherfs_apfs::try_operation_lock(&path, true).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::WouldBlock {
+                WorkspaceError::PolicyRefusal {
+                    code: "WORKSPACE_BUSY",
+                    message: format!("{id} already has a managed writer"),
+                    recovery: "Wait for the current writer or use a separate workspace from a verified checkpoint".into(),
+                    next_command: Some(format!("afs context --ws {id} --json")),
+                }
+            } else { WorkspaceError::Io(e) }
+        })
+    }
+
     /// Canonical path layout for `ws_id`.
     pub fn workspace_paths(&self, ws_id: &str) -> Result<WorkspacePaths, WorkspaceError> {
         validate_component(ws_id, "ws_id")?;
@@ -111,7 +127,12 @@ impl WorkspaceManager {
         let paths = self.workspace_paths(ws_id)?;
 
         let managed_live = aetherfs_host_session_live(&paths.root, ws_id);
-        let health = self.inspect_workspace_health(&workspace, &paths, managed_live);
+        let mut health = self.inspect_workspace_health(&workspace, &paths, managed_live);
+        if workspace.state == "active" && let Err(err) = self.check_live_assets(ws_id) {
+            health.status = "degraded".to_string();
+            health.degraded = true;
+            health.warnings.push(err.to_string());
+        }
 
         let mut work_usage = measure_optional_tree(&paths.work).map(TreeUsageSummary::from);
         let outputs_usage = measure_optional_tree(&paths.outputs).map(TreeUsageSummary::from);
@@ -122,13 +143,24 @@ impl WorkspaceManager {
         if workspace.state == "active" && live_usage.is_none() {
             live_usage = Some(TreeUsageSummary::default());
         }
-        let space_accounting = build_workspace_space_accounting(&work_usage, &outputs_usage);
+        let mut space_accounting = build_workspace_space_accounting(&work_usage, &outputs_usage);
+        if workspace.state == "active" && (health.dir_missing || outputs_usage.is_none()
+            || work_usage.as_ref().is_none_or(|u| u.dir_count == 0)) {
+            space_accounting.private_bytes = None;
+            space_accounting.cow_shared_bytes = None;
+            space_accounting.reclaimable_on_dehydrate_bytes = None;
+        }
 
         let snapshots = self.store.db().list_snapshots_for_workspace(ws_id)?;
         let mut snapshot_meta = Vec::with_capacity(snapshots.len());
+        let legacy: std::collections::HashSet<_> = if health.legacy_snapshot_count == 0 {
+            Default::default()
+        } else { self.store.db().list_legacy_snapshot_ids(ws_id)?.into_iter().collect() };
+        let mut asset_history = self.store.db().asset_history(ws_id)?;
         for s in &snapshots {
-            let complete = self.store.db().has_snapshot_git(&s.snap_id)?;
+            let complete = !legacy.contains(&s.snap_id);
             snapshot_meta.push(SnapshotMeta {
+                asset_ids: asset_history.remove(&s.snap_id).unwrap_or_default(),
                 snap_id: s.snap_id.clone(),
                 complete,
                 legacy: !complete,
@@ -168,6 +200,8 @@ impl WorkspaceManager {
         let shortcut_path = crate::links::find_workspace_shortcut(self.home(), &workspace);
 
         Ok(WorkspaceDetail {
+            mounted_assets: self.store.db().workspace_assets(ws_id)?,
+            operation_origins: self.store.db().operation_origins(ws_id)?,
             workspace,
             paths,
             live_usage,
@@ -194,8 +228,8 @@ impl WorkspaceManager {
             return Err(WorkspaceError::PolicyRefusal {
                 code: "WORKSPACE_DEHYDRATED",
                 message: format!("workspace {ws_id} is in `{}` state", ws.state),
-                recovery: format!("Rehydrate the workspace first with `afs rehydrate {ws_id}`"),
-                next_command: Some(format!("afs rehydrate {ws_id}")),
+                recovery: format!("Rehydrate the workspace first with `afs rehydrate --ws {ws_id}`"),
+                next_command: Some(format!("afs rehydrate --ws {ws_id}")),
             });
         }
         let work = self.workspace_paths(ws_id)?.work;
@@ -217,7 +251,12 @@ fn aetherfs_host_session_live(root: &Path, ws_id: &str) -> bool {
         return false;
     };
     let pid = v.get("pid").and_then(|p| p.as_u64()).unwrap_or(0);
-    v.get("ws_id").and_then(|w| w.as_str()) == Some(ws_id) && pid > 0
+    let writer = root.join(".aetherfs/writer.lock");
+    v.get("ws_id").and_then(|w| w.as_str()) == Some(ws_id)
+        && pid > 0
+        && writer.is_file()
+        && aetherfs_apfs::try_operation_lock(&writer, false)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
 }
 
 pub(crate) fn measure_optional_tree(path: &Path) -> Option<TreeUsage> {

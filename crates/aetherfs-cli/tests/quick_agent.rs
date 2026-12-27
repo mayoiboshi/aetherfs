@@ -202,3 +202,55 @@ fn repair_reports_synced_links() {
     assert!(v.get("synced_links").is_some(), "repair JSON has synced_links: {v}");
     assert!(v.get("shortcuts_dir").is_some(), "repair JSON has shortcuts_dir: {v}");
 }
+
+#[test]
+fn deepseek_launch_is_desktop_only_and_binds_the_exact_workspace_path() {
+    let fx = Fixture::new();
+    let first = fx.spawn_dir("First");
+    let second = fx.spawn_dir("测试 & second");
+    let mgr = WorkspaceManager::open(AetherHome::open(fx.home.clone()).unwrap()).unwrap();
+    let dir = mgr.workspace_paths(&second).unwrap().work;
+    let run = |args: &[&str]| Command::new(bin())
+        .args(["--home", fx.home.to_str().unwrap(), "--json", "--json-errors"])
+        .args(args)
+        .current_dir(&fx.fixtures)
+        .env("AETHERFS_TEST_LAUNCH_AGENT_MOCK", "1")
+        .env_remove("AETHERFS_HOST_SOCK")
+        .env_remove("AETHERFS_HOST_TOKEN")
+        .env_remove("AETHERFS_WS")
+        .env_remove("AETHERFS_SHORTCUTS_DIR")
+        .output().unwrap();
+    for args in [
+        vec!["dsh", "--ws", &second],
+        vec!["deepseek", "测试 & second"],
+        vec!["deepseek-harness", &second],
+    ] {
+        let out = run(&args);
+        assert!(out.status.success(), "{out:?}");
+        let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(data["mocked"], true);
+        assert_eq!(data["agent"], "deepseek");
+        assert_eq!(data["mode"], "desktop");
+        assert_eq!(data["ws_id"], second);
+        assert_eq!(data["work_dir"], dir.to_str().unwrap());
+        assert_eq!(data["deeplink"], "dsh://open");
+        assert_eq!(data["cwd_deeplink_supported"], false);
+        assert_eq!(data["command"], serde_json::Value::Null);
+        assert_eq!(data["short_command"], format!("afs dsh --ws '{second}'"));
+    }
+    assert!(!run(&["dsh"]).status.success());
+    assert!(!run(&["dsh", &first, "--ws", &second]).status.success());
+    assert!(!run(&["dsh", &first, "--isolated-home"]).status.success());
+    assert!(!run(&["dsh", "--ws", "ws-missing"]).status.success());
+    let busy = mgr.writer_guard(&second).unwrap();
+    let blocked = run(&["dsh", &second]);
+    assert!(!blocked.status.success());
+    assert!(String::from_utf8_lossy(&blocked.stdout).contains("WORKSPACE_BUSY"));
+    assert!(run(&["dsh", &first]).status.success());
+    drop(busy);
+    fs::rename(&dir, dir.with_file_name("original-work")).unwrap();
+    std::os::unix::fs::symlink(mgr.workspace_paths(&first).unwrap().work, &dir).unwrap();
+    let redirected = run(&["dsh", &second]);
+    assert!(!redirected.status.success());
+    assert!(String::from_utf8_lossy(&redirected.stdout).contains("PATH_ESCAPE"));
+}

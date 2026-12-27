@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use aetherfs_apfs::{atomic_write_file, measure_tree_usage};
+use aetherfs_apfs::atomic_write_file;
 
 use crate::WorkspaceError;
 use crate::WorkspaceManager;
@@ -10,6 +10,12 @@ impl WorkspaceManager {
     /// Renders human-readable `INDEX.md` content for a workspace.
     pub fn render_index_md(&self, ws_id: &str) -> Result<String, WorkspaceError> {
         let detail = self.workspace_detail(ws_id)?;
+        Ok(self.index_from_detail(&detail, self.global_space_accounting().ok().as_ref()))
+    }
+
+    /// Event-driven rendering must never enumerate unrelated workspaces.
+    pub fn index_from_detail(&self, detail: &crate::WorkspaceDetail,
+        global: Option<&crate::GlobalSpaceAccounting>) -> String {
         let ws = &detail.workspace;
         let mut out = String::new();
 
@@ -42,9 +48,8 @@ impl WorkspaceManager {
 
         out.push_str("## APFS Disk Ledger\n\n");
         out.push_str("| Scope | Files | Logical Bytes | Allocated Bytes | Private Bytes | COW Shared Bytes | Saved Bytes |\n|---|---:|---:|---:|---:|---:|---:|\n");
-        for (label, dir) in [("work", &detail.paths.work), ("outputs", &detail.paths.outputs)] {
-            if dir.exists() {
-                if let Ok(u) = measure_tree_usage(dir) {
+        for (label, usage) in [("work", &detail.work_usage), ("outputs", &detail.outputs_usage)] {
+            if let Some(u) = usage {
                     let cow_shared = u.private_bytes.map(|p| u.logical_bytes.saturating_sub(p));
                     out.push_str(&format!(
                         "| {} | {} | {} | {} | {} | {} | {} |\n",
@@ -56,7 +61,6 @@ impl WorkspaceManager {
                         opt_u64_str(cow_shared),
                         opt_u64_str(u.saved_bytes)
                     ));
-                }
             } else {
                 out.push_str(&format!("| {label} | - | - | - | - | - | - |\n"));
             }
@@ -71,7 +75,7 @@ impl WorkspaceManager {
         out.push_str(&format!("| Workspace private (unshared) bytes | {} |\n", opt_u64_str(sa.private_bytes)));
         out.push_str(&format!("| Workspace COW shared bytes (shared with bases/clones, not exclusive) | {} |\n", opt_u64_str(sa.cow_shared_bytes)));
         out.push_str(&format!("| Estimated private reclaimable on dehydrate | {} |\n\n", opt_u64_str(sa.reclaimable_on_dehydrate_bytes)));
-        if let Ok(g) = self.global_space_accounting() {
+        if let Some(g) = global {
             out.push_str("| Global Scope | Bytes |\n|---|---:|\n");
             out.push_str(&format!("| Sum workspace private (additive) bytes | {} |\n", g.sum_workspace_private_bytes));
             out.push_str(&format!("| Sum workspace logical bytes (non-physical) | {} |\n", g.total_workspace_logical_bytes));
@@ -81,6 +85,9 @@ impl WorkspaceManager {
             out.push_str(&format!("| Git bases allocated bytes | {} |\n", g.git_bases_allocated_bytes));
             out.push_str(&format!("| Deliveries allocated bytes | {} |\n", g.deliveries_allocated_bytes));
             out.push_str(&format!("| Estimated physical footprint (excludes double-counted workspace COW shared extents) | {} |\n\n", g.estimated_physical_footprint_bytes));
+        }
+        if global.is_none() {
+            out.push_str("For the current global ledger run `afs status --json`.\n\n");
         }
         out.push_str(
             "> Note: COW shared extents are shared with env bases, git bases, CAS, or sibling clones and are NOT additive across workspaces. 0 B private bytes means zero private delta, NOT zero total disk usage.\n\n",
@@ -114,11 +121,19 @@ impl WorkspaceManager {
             out.push('\n');
         }
 
+        if !detail.mounted_assets.is_empty() {
+            out.push_str("## Shared inputs (read-only)\n\n| Input | Asset | Files | Logical bytes |\n|---|---|---:|---:|\n");
+            for a in &detail.mounted_assets {
+                out.push_str(&format!("| inputs/{} | {} | {} | {} |\n",escape_table(&a.name),a.asset_id,a.file_count,a.logical_bytes));
+            }
+            out.push('\n');
+        }
+
         out.push_str("## Deliverables\n\n");
         if detail.artifacts.is_empty() {
             out.push_str("_No published deliverables yet._\n\n");
         } else {
-            out.push_str("| Title | Kind | Rel Path (in `outputs/`) | Size Bytes | Updated At |\n|---|---|---|---:|---|\n");
+            out.push_str("| Title | Kind | Published path | Size Bytes | Updated At |\n|---|---|---|---:|---|\n");
             for art in &detail.artifacts {
                 let title = art.title.as_deref().unwrap_or("-");
                 out.push_str(&format!(
@@ -152,6 +167,14 @@ impl WorkspaceManager {
             out.push('\n');
         }
 
+        if !detail.operation_origins.is_empty() {
+            out.push_str("## Operation initiators (not file authors)\n\n| Object | Session or local host |\n|---|---|\n");
+            for (object, session) in &detail.operation_origins {
+                out.push_str(&format!("| `{object}` | `{}` |\n", session.as_deref().unwrap_or("host")));
+            }
+            out.push('\n');
+        }
+
         out.push_str("## Apply History\n\n");
         if detail.apply_events.is_empty() {
             out.push_str("_No apply events yet._\n");
@@ -171,14 +194,15 @@ impl WorkspaceManager {
             }
         }
 
-        Ok(out)
+        out
     }
 
     /// Writes `<ws>/INDEX.md` atomically (creating parent directory if needed).
     pub fn refresh_index_md(&self, ws_id: &str) -> Result<(), WorkspaceError> {
         let paths = self.workspace_paths(ws_id)?;
         std::fs::create_dir_all(&paths.root).map_err(WorkspaceError::Io)?;
-        let content = self.render_index_md(ws_id)?;
+        let detail = self.workspace_detail(ws_id)?;
+        let content = self.index_from_detail(&detail, None);
         atomic_write_file(Path::new(&paths.index_md), content.as_bytes())?;
         Ok(())
     }

@@ -15,7 +15,7 @@ fn path_escape_error(ws_id: &str, detail: impl Into<String>) -> WorkspaceError {
         code: "PATH_ESCAPE",
         message: detail.into(),
         recovery: "Pass a clean relative path under work/artifacts/ or outputs/ without `..`, leading `/`, or symlinks escaping the directory".into(),
-        next_command: Some(format!("afs publish {ws_id} <relative-path>")),
+        next_command: Some(format!("afs publish --ws {ws_id} --title <title> <relative-path>")),
     }
 }
 
@@ -217,12 +217,12 @@ impl WorkspaceManager {
                     continue;
                 }
                 let size = fs::metadata(&canon_entry).map(|m| m.len()).unwrap_or(0);
+                let expected = published_paths.get(rel_str.as_str());
+                let checked_hash = expected.map(|_| aetherfs_cas::hash_file(&canon_entry)).transpose()?;
                 let info = DeliverableFileInfo {
                     rel_path: rel_str.clone(),
-                    published: match published_paths.get(rel_str.as_str()) {
-                        Some(hash) => aetherfs_cas::hash_file(&canon_entry)? == *hash,
-                        None => false,
-                    },
+                    published: expected.is_some() && checked_hash.as_deref() == expected.copied(),
+                    checked_hash,
                     abs_path: canon_entry,
                     source_dir: label.to_string(),
                     size_bytes: size,
@@ -274,6 +274,7 @@ impl WorkspaceManager {
         let blob = self.store.put_file(&frozen)?;
         let kind = resolve_artifact_kind(req.kind.as_deref(), &src)?;
 
+        let tx = self.store.db().write_transaction()?;
         let existing = self
             .store
             .db()
@@ -318,6 +319,7 @@ impl WorkspaceManager {
         };
         self.store.db().insert_artifact_version(&version)?;
         self.store.db().upsert_artifact(&rec)?;
+        tx.commit().map_err(aetherfs_cas::CasError::from)?;
         self.refresh_index_md(&req.ws_id)?;
         Ok(rec)
     }

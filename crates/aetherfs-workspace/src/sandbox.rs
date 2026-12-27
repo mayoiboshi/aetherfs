@@ -47,6 +47,7 @@ impl WorkspaceManager {
         let home = self.store.home();
         let mut deny = vec![
             home.cas_dir(),
+            home.assets_dir(),
             home.env_dir(),
             home.bases_dir(),
             home.journals_dir(),

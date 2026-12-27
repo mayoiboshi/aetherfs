@@ -1,6 +1,8 @@
 //! Content-addressed storage, metadata database, environment base pool, journals, and GC for AetherFS.
 
+mod assets;
 mod cas;
+pub use assets::ProjectAsset;
 mod db;
 mod env_base;
 mod error;

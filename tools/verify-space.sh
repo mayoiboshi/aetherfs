@@ -18,9 +18,18 @@ hdiutil attach -quiet -nobrowse -owners on -mountpoint "$mnt" "$tmp/test.sparsei
 mounted=1
 [[ "$(stat -f %d "$mnt")" != "$(stat -f %d "$tmp")" ]]
 export AETHERFS_HOME="$mnt/home"
-id="$("$afs" spawn --json | /usr/bin/plutil -extract workspace.ws_id raw -)"
+# The source stays on the host APFS volume. Import must also work on another device.
+mkdir -p "$tmp/sample/data"
+printf 'external source' > "$tmp/sample/data/content"
+ln -s data/content "$tmp/sample/link"
+project="$("$afs" project create sample --no-default-ws --json | /usr/bin/plutil -extract project.project_id raw -)"
+id="$("$afs" spawn --project "$project" --json | /usr/bin/plutil -extract workspace.ws_id raw -)"
+asset="$("$afs" asset import --project "$project" "$tmp/sample" --json | /usr/bin/plutil -extract asset_id raw -)"
+"$afs" asset mount --ws "$id" "$asset" >/dev/null
 [[ "$id" == ws-* ]]
 work="$AETHERFS_HOME/workspaces/$id/work"
+[[ -L "$work/inputs/sample" && ! -w "$work/inputs/sample/data/content" ]]
+[[ "$(cat "$work/inputs/sample/link")" == "external source" ]]
 printf 'original' > "$work/important"
 snap="$("$afs" checkpoint --ws "$id" -m base --json | /usr/bin/plutil -extract snapshot.snap_id raw -)"
 [[ "$snap" == snap-* ]]
@@ -49,4 +58,8 @@ db="$AETHERFS_HOME/meta.db"
 [[ "$(head -c 64 "$work/important")" == uncommitted ]]
 "$afs" rollback --ws "$id" --to "$snap" --json > /dev/null
 [[ "$(head -c 64 "$work/important")" == original ]]
-echo "PASS  APFS ENOSPC, intact working bytes and HEAD, repair, cold restore and rollback"
+[[ -L "$work/inputs/sample" && ! -w "$work/inputs/sample/data/content" ]]
+[[ "$(cat "$work/inputs/sample/link")" == "external source" ]]
+[[ -w "$tmp/sample/data/content" ]]
+"$afs" asset verify --project "$project" "$asset" >/dev/null
+echo "PASS  Cross-volume asset import, APFS ENOSPC, intact working bytes and HEAD, repair, cold restore and rollback"

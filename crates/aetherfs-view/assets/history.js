@@ -1,0 +1,180 @@
+function renderDiffResultHtml() {
+  if (state.diffError) return renderInlineError(state.diffError, t("diffWorkbenchTitle"), "retry-diff");
+  if (state.diffLoading && !state.diffReport) return '<div class="empty-note">' + esc(t("diffRunning")) + "</div>";
+  const rep = state.diffReport;
+  if (!rep) {
+    return '<div class="empty-note">' + icon("diff", 26) + "<div>" + esc(t("diffEmptyHint")) + "</div></div>";
+  }
+  const files = rep.files || [];
+  let html = '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:14px">' +
+    '<span class="pill pill-blue">' + esc(rep.from && rep.from.length > 16 ? String(rep.from).replace(/^snap-/, "").slice(0, 8) + " → " + (rep.to === "live" ? L("当前", "Current") : String(rep.to).replace(/^snap-/, "").slice(0, 8)) : (rep.to === "live" ? L("存档与当前工作区对比", "Checkpoint vs Current") : L("版本对比", "Comparison"))) + "</span>" +
+    '<span class="pill pill-green num">+' + esc(rep.total_added_lines) + "</span>" +
+    '<span class="pill pill-red num">−' + esc(rep.total_removed_lines) + "</span>" +
+    '<span class="muted num">' + files.length + " " + esc(L("个文件", "files")) + "</span></div>";
+  if (!files.length) return html + '<div class="empty-note">' + icon("checkCircle", 24) + "<div>" + esc(t("diffNoChanges")) + "</div></div>";
+
+  html += files.map(f => {
+    const key = rep.from + "|" + rep.to + "|" + f.scope + "|" + f.rel_path;
+    const collapsed = !!state.collapsedDiffFiles[key];
+    const kindPill = f.kind === "added" ? "pill-green" : f.kind === "removed" ? "pill-red" : "pill-blue";
+    let body = "";
+    if (f.binary) {
+      body = '<div style="padding:14px 16px" class="kv-grid">' +
+        '<div class="kv-item"><span class="kv-k">' + esc(L("原大小", "Old Size")) + '</span><span class="kv-v num">' + fmtBytes(f.old_size) + "</span></div>" +
+        '<div class="kv-item"><span class="kv-k">' + esc(L("新大小", "New Size")) + '</span><span class="kv-v num">' + fmtBytes(f.new_size) + "</span></div>" +
+        '<div class="kv-item"><span class="kv-k">' + esc(L("原始内容哈希", "Old Hash")) + '</span><span class="kv-v mono soft">' + esc(f.old_hash || "—") + "</span></div>" +
+        '<div class="kv-item"><span class="kv-k">' + esc(L("新哈希", "New Hash")) + '</span><span class="kv-v mono soft">' + esc(String(f.new_hash || "—").slice(0, 12)) + "</span></div></div>";
+    } else {
+      body = '<div style="max-height:520px;overflow:auto">' + renderSideBySideDiff(f.hunks, t("diffFromLabel"), t("diffToLabel")) + "</div>";
+    }
+    return '<div class="diff-file-card' + (collapsed ? " collapsed" : "") + '">' +
+      '<button type="button" class="diff-file-head" aria-expanded="' + (!collapsed ? "true" : "false") + '" data-toggle-diff="' + esc(key) + '">' +
+        '<span class="diff-chevron">' + icon("chevron", 13) + "</span>" +
+        '<span class="mono" style="font-weight:600">' + esc(f.rel_path) + "</span>" +
+        '<span class="pill ' + kindPill + '">' + esc(f.kind === "added" ? L("新增", "Added") : (f.kind === "removed" ? L("删除", "Deleted") : L("修改", "Modified"))) + "</span>" +
+        '<span style="flex:1"></span>' +
+        (f.binary ? '<span class="pill">binary</span>' : '<span class="mono num" style="font-size:11.5px"><span style="color:var(--green)">+' + f.added_lines + '</span> <span style="color:var(--red)">−' + f.removed_lines + "</span></span>") +
+      '</button><div class="diff-file-body">' + body + "</div></div>";
+  }).join("");
+  return html;
+}
+
+function versionPreviewCardHtml() {
+  if (!state.selectedVersionId) return "";
+  let body = "";
+  if (state.versionPreviewError) body = renderInlineError(state.versionPreviewError, t("versionPreviewTitle"), "retry-version-preview");
+  else if (state.versionPreviewLoading || !state.versionPreview) body = '<div class="empty-note">' + esc(L("正在读取已发布内容…", "Loading published content…")) + "</div>";
+  else {
+    const vp = state.versionPreview;
+    body = '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px">' +
+        '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+          '<span class="pill pill-green">' + icon("lock", 11) + " v" + esc(vp.version_num) + " · " + esc(t("immutableCasTag")) + "</span>" +
+        "</div>" +
+        '<div style="display:flex;gap:6px">' +
+          '<a class="btn btn-sm" href="' + esc(rawVersionUrl(vp.ws_id, vp.version_id)) + '" target="_blank" rel="noopener noreferrer">' + icon("open", 12) + "<span>" + esc(L("原始文件", "Raw")) + "</span></a>" +
+          '<button class="btn btn-sm" data-action="compare-version-draft">' + icon("diff", 12) + "<span>" + esc(state.versionCompareDraft ? L("收起对比", "Hide Diff") : t("compareWithDraftBtn")) + "</span></button>" +
+        "</div>" +
+      "</div>";
+    if (state.versionCompareDraft) {
+      if (state.versionCompareDraft.loading) {
+        body += '<div class="muted" style="padding:16px">' + esc(L("正在加载当前草稿…", "Loading current draft…")) + "</div>";
+      } else if (!state.versionCompareDraft.data) {
+        body += '<div class="muted" style="padding:20px">' + esc(L("该文件当前没有草稿内容。", "No current draft file for this document.")) + "</div>";
+      } else {
+        body += renderSideBySideDiff(
+          computeLineDiffHunks(vp.content || "", state.versionCompareDraft.data.content || ""),
+          L("已发布 v", "Published v") + vp.version_num,
+          L("当前草稿", "Current Draft")
+        );
+      }
+    } else {
+      body += renderPreviewContentHtml(vp, rawVersionUrl(vp.ws_id, vp.version_id), vp.title || vp.rel_path || pathBasename(vp.rel_path));
+    }
+  }
+  return '<div class="card card-pad" id="versionPreviewCard">' +
+    '<div class="card-head"><h2 class="card-title">' + icon("lock", 15) + " " + esc(t("versionPreviewTitle")) + '</h2><button class="btn btn-sm" data-action="close-version-preview">' + icon("close", 12) + "<span>" + esc(t("close")) + "</span></button></div>" +
+    body +
+  "</div>";
+}
+
+function renderHistoryTab() {
+  const d = state.detailResp.detail;
+  const snaps = (d.snapshots || []).slice().reverse();
+  const frozen = new Map(sortedDeliveries().map(del=>[del.snapshot_id,del]));
+  const headId = d.workspace.head_snapshot_id;
+  const health = d.health || {};
+  const diffVisible = state.histDiffOpen || !!state.diffReport || !!state.diffError || state.diffLoading;
+
+  let listHtml = '<div class="card card-pad">' +
+    '<div class="card-head"><h2 class="card-title">' + icon("clock", 15) + " " + esc(t("timelineTitle")) + ' <span class="count-pill">' + snaps.length + "</span></h2>" +
+      '<div style="display:flex;align-items:center;gap:12px"><span class="muted" style="font-size:12px">' + esc(L("查看任意存档的变化", "Inspect changes")) + '</span><button type="button" class="link-btn" data-action="open-history-diff-picker">' + esc(L("选择存档对比", "Compare Checkpoints")) + "</button></div></div>" +
+    '<p class="muted" style="margin:0 0 10px;font-size:12px;line-height:1.6">' + esc(L("目录与代码存档点（共 " + snaps.length + " 个）：保存整个工作区的目录与代码状态；下方「文档发布历史」仅记录已交付文档的发布版本。", "Directory & code checkpoints (" + snaps.length + "): capture the whole workspace files and Git state. Document versions below only track published deliverable documents.")) + "</p>" +
+    '<p class="muted" style="margin:0 0 10px;font-size:12px">' + esc(L("存档点适合随时回看；需要不可修改的交付锁定版本请点击右上角「保存定稿」。", "Checkpoints are for revisiting anytime; click Save Snapshot (top right) for an immutable delivery version.")) + "</p>" +
+    (state.lastMaterialized
+      ? '<div class="alert alert-green" style="font-size:12px;padding:8px 10px"><div class="alert-body"><div>' + esc(L("已在 Finder 打开只读副本", "Read-only copy opened in Finder")) + '</div><div style="margin-top:6px"><button class="btn btn-sm" data-open-action="finder" data-path="' + esc(state.lastMaterialized.path) + '">' + icon("folder", 12) + "<span>" + esc(L("再次在 Finder 打开", "Open in Finder Again")) + "</span></button></div></div></div>"
+      : "");
+
+  if (!snaps.length) {
+    listHtml += '<div class="empty-note" style="padding:18px">' + esc(t("noCheckpointYet")) + "</div>";
+  } else {
+    listHtml += snaps.map(s => {
+      const meta = snapshotMetaFor(d, s.snap_id);
+      const version = frozen.get(s.snap_id);
+      const isLegacy = meta ? (!!meta.legacy || !meta.complete) : false;
+      const busy = state.materializingSnap === s.snap_id;
+      const effFrom = state.diffFrom || state.activeDiffFrom || (state.diffReport && state.diffReport.from);
+      const isCompared = !!(state.histDiffOpen && effFrom && effFrom === s.snap_id);
+      return '<div class="tl-row' + (isCompared ? " active-diff" : "") + '"' + (isCompared ? ' aria-current="true"' : "") + ' style="padding:10px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">' +
+        '<div style="min-width:0;flex:1">' +
+          '<div style="display:flex;align-items:center;gap:6px;margin-bottom:3px;flex-wrap:wrap">' +
+            '<span style="font-weight:600;font-size:13.5px">' + esc(friendlySnapMessage(s.message)) + "</span>" +
+            (isLegacy ? '<span class="pill pill-amber" title="' + esc(t("legacySnapshotWarn")) + '">' + esc(t("legacySnapshot")) + "</span>" : "") +
+          "</div>" +
+          '<div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);flex-wrap:wrap">' +
+            (version ? `<button class="link-btn ds-history-link" data-view-delivery="${esc(version.delivery_id)}" title="${L("查看交付详情","View delivery")}">${deliveryMark(deliveryStage(version))}${icon("arrowRight",12)}</button>` : "") +
+            shaChip(s.snap_id, shortSha(String(s.snap_id).replace(/^snap-/, ""))) +
+            (meta?.asset_ids?.length ? '<span title="' + esc(meta.asset_ids.map(id => (state.detailResp.project_assets||[]).find(a=>a.asset_id===id)?.name || id).join(", ")) + '">' + icon("lock",12) + ' ' + esc(L(meta.asset_ids.length+" 份共享素材",assetUnits(meta.asset_ids.length,"shared asset"))) + '</span>' : "") +
+            '<span class="num">' + esc(fmtDate(s.created_at)) + "</span><span>·</span><span>" + esc(L(s.file_count + " 个文件", s.file_count + " files")) + "</span>" +
+          "</div>" +
+        "</div>" +
+        '<div style="display:flex;gap:6px;flex-shrink:0">' +
+          '<button class="btn btn-sm" data-diff-snap="' + esc(s.snap_id) + '">' + icon("diff", 12) + "<span>" + esc(t("compareFromHere")) + "</span></button>" +
+          '<button class="btn btn-sm btn-ghost" data-mat-snap="' + esc(s.snap_id) + '" ' + (busy ? "disabled" : "") + ' title="' + esc(t("browseReadonly")) + '">' + icon("eye", 13) + "<span>" + esc(busy ? t("browsing") : t("browseReadonly")) + "</span></button>" +
+        "</div>" +
+      "</div>";
+    }).join("");
+  }
+  listHtml += "</div>";
+
+  let diffCard = "";
+  if (diffVisible) {
+    const fromOpts = '<option value=""' + (!state.diffFrom ? " selected" : "") + ">" + esc(t("diffAutoFrom")) + "</option>" +
+      snaps.map(s => '<option value="' + esc(s.snap_id) + '"' + (state.diffFrom === s.snap_id ? " selected" : "") + ">" + esc(friendlySnapMessage(s.message).slice(0, 22) + " · " + fmtDate(s.created_at).slice(5, 16)) + "</option>").join("");
+    const toOpts = '<option value="live"' + (state.diffTo === "live" || !state.diffTo ? " selected" : "") + ">" + esc(t("diffLiveTo")) + "</option>" +
+      snaps.map(s => '<option value="' + esc(s.snap_id) + '"' + (state.diffTo === s.snap_id ? " selected" : "") + ">" + esc(friendlySnapMessage(s.message).slice(0, 22) + " · " + fmtDate(s.created_at).slice(5, 16)) + "</option>").join("");
+
+    const shortRef = sid => sid === "live" ? L("当前工作区", "Live workspace") : (sid ? shortSha(String(sid).replace(/^snap-/, "")) : t("diffAutoFrom"));
+    const activePairLabel = (state.diffFrom || state.diffReport) ? (shortRef(state.diffFrom || (state.diffReport && state.diffReport.from)) + " → " + shortRef(state.diffTo || "live")) : "";
+    diffCard = '<div class="card card-pad" id="historyDiffCard">' +
+      '<div class="card-head"><h2 class="card-title">' + icon("diff", 15) + " " + esc(t("diffWorkbenchTitle")) + (activePairLabel ? ' <span class="mono muted" style="font-weight:500;font-size:12px">(' + esc(activePairLabel) + ")</span>" : "") + "</h2>" +
+        '<button class="btn btn-sm" data-action="close-history-diff">' + icon("close", 12) + "<span>" + esc(L("关闭对比", "Close Diff")) + "</span></button></div>" +
+      '<div class="diff-controls" style="margin-bottom:12px">' +
+        '<div class="field-inline" style="flex:1;min-width:160px"><label for="diffFromSelect">' + esc(t("diffFromLabel")) + '</label><select class="input" id="diffFromSelect">' + fromOpts + "</select></div>" +
+        '<div class="field-inline" style="flex:1;min-width:160px"><label for="diffToSelect">' + esc(t("diffToLabel")) + '</label><select class="input" id="diffToSelect">' + toOpts + "</select></div>" +
+        '<button class="btn" data-action="run-diff" ' + (state.diffLoading ? "disabled" : "") + ">" + icon("diff", 14) + "<span>" + esc(state.diffLoading ? t("diffRunning") : t("runDiff")) + "</span></button>" +
+      "</div>" + renderDiffResultHtml() +
+    "</div>";
+  }
+
+  const versions = state.artifactVersions || [];
+  const versionsTableInner =
+    (state.artifactVersionsError
+      ? renderInlineError(state.artifactVersionsError, t("historyVersionsTitle"), "retry-artifact-versions")
+      : (state.artifactVersionsLoading && !versions.length
+      ? '<div class="empty-note">' + esc(L("正在加载版本列表…", "Loading versions…")) + "</div>"
+      : versions.length
+        ? '<div class="muted" style="font-size:12px;padding:0 0 8px">' + esc(t("historyVersionsSub")) + '</div><div class="table-wrap"><table class="data-table"><thead><tr>' +
+            "<th>" + esc(t("colVersion")) + "</th><th>" + esc(t("colPath")) + "</th><th>" + esc(t("colTitle")) + '</th><th class="r">' + esc(t("colSize")) + "</th><th>" + esc(t("colCreatedAt")) + "</th><th>" + esc(t("colActions")) + "</th>" +
+          "</tr></thead><tbody>" +
+          versions.map(v => "<tr>" +
+            '<td><span class="pill pill-green">v' + esc(v.version_num) + "</span></td>" +
+            '<td style="font-weight:500">' + esc(pathBasename(v.rel_path) || v.rel_path) + "</td>" +
+            '<td>' + esc(v.title || "—") + "</td>" +
+            '<td class="r num">' + fmtBytes(v.size_bytes) + "</td>" +
+            '<td class="num muted">' + esc(fmtDate(v.created_at)) + "</td>" +
+            '<td><div style="display:flex;gap:6px"><button class="btn btn-sm" data-preview-version="' + esc(v.version_id) + '">' + icon("eye", 12) + "<span>" + esc(t("previewVersionBtn")) + "</span></button>" +
+              '<a class="btn btn-sm" href="' + esc(rawVersionUrl(d.workspace.ws_id, v.version_id)) + '" download="' + esc(pathBasename(v.rel_path) || "file") + '" target="_blank" rel="noopener noreferrer" aria-label="' + esc(L("下载原始文件 " + v.rel_path, "Download raw file " + v.rel_path)) + '" title="' + esc(L("下载原始文件", "Download raw")) + '">' + icon("open", 12) + "</a></div></td>" +
+          "</tr>").join("") +
+          "</tbody></table></div>"
+        : '<div class="empty-note">' + esc(L("还没有发布过文档版本。", "No published document versions yet.")) + "</div>"));
+
+  const versionsFold = '<details class="draft-bar" id="docVersionsFold"' + (state.docVersionsOpen ? " open" : "") + '><summary><span style="display:flex;align-items:center;gap:8px">' + icon("layers", 15) + "<span>" + esc(t("historyVersionsTitle")) + '</span><span class="count-pill">' + versions.length + '</span><span class="muted" style="font-size:12px;font-weight:400">' + esc(L("（仅文档发布版本）", "(document versions only)")) + "</span></span><span class=\"adv-caret\">" + icon("chevron", 14) + "</span></summary><div class=\"draft-bar-body\">" + versionsTableInner + "</div></details>";
+
+  return '<div class="page-body section-stack">' +
+    (diffCard
+      ? '<div class="timeline-split" style="gap:14px">' + listHtml + diffCard + "</div>"
+      : listHtml) +
+    versionsFold +
+    versionPreviewCardHtml() +
+  "</div>";
+}

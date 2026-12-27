@@ -21,6 +21,8 @@ pub enum JournalOp {
     Rehydrate,
     DeliveryApply,
     DeleteWorkspace,
+    AssetImport,
+    AssetRemove,
 }
 
 /// Lifecycle phase of a journaled operation.
@@ -390,6 +392,28 @@ pub(crate) fn repair_with_db(
                     Ok("none")
                 }
             }
+            JournalOp::EnvBuild if entry.detail.as_deref() == Some("sealed-env") => {
+                let db = db.ok_or_else(|| CasError::Journal("env recovery needs metadata".into()))?;
+                let id = entry.db_row_id.as_deref()
+                    .ok_or_else(|| CasError::Journal("env recovery missing id".into()))?;
+                let sealed = db.env_signature(id, "")?.is_some();
+                for temp in &entry.temp_paths { remove_any(temp)?; }
+                if sealed {
+                    if !home.env_base_tree(id).is_dir() {
+                        return Err(CasError::Journal(format!("missing committed env {id}")));
+                    }
+                    entry.phase = JournalPhase::Completed;
+                } else {
+                    if db.get_env_base(id)?.is_none()
+                        && entry.phase == JournalPhase::Prepared
+                        && entry.target_path.as_ref() == Some(&home.env_base_dir(id)) {
+                        remove_any(&home.env_base_dir(id))?;
+                    }
+                    entry.phase = JournalPhase::RolledBack;
+                }
+                store.write(&mut entry)?;
+                Ok(if sealed { "completed" } else { "rolled_back" })
+            }
             JournalOp::Spawn | JournalOp::EnvBuild => {
                 if entry.phase < JournalPhase::Committed {
                     for temp in &entry.temp_paths {
@@ -534,6 +558,36 @@ pub(crate) fn repair_with_db(
                     }
                 }
             }
+            JournalOp::AssetImport | JournalOp::AssetRemove => {
+                let invalid = || CasError::Journal(format!("invalid asset operation {}",entry.op_id));
+                let db = db.ok_or_else(invalid)?;
+                let id = entry.db_row_id.as_deref().ok_or_else(invalid)?;
+                let target = entry.target_path.as_ref().ok_or_else(invalid)?;
+                let parent = target.parent().ok_or_else(invalid)?;
+                if !is_safe_single_component(id) || !id.starts_with("asset-")
+                    || target != &parent.join(id) || parent.parent()!=Some(&home.assets_dir())
+                    || !parent.file_name().and_then(|n| n.to_str()).is_some_and(is_safe_single_component)
+                    || parent.canonicalize().ok().as_ref()!=Some(&parent.to_path_buf()) {
+                    return Err(invalid());
+                }
+                let exists = db.get_asset(id)?.is_some();
+                let imported = entry.op == JournalOp::AssetImport;
+                if imported {
+                    if !exists {remove_any(target)?;}
+                } else {
+                    let q=entry.quarantine_path.as_ref().ok_or_else(invalid)?;
+                    if q != &parent.join(format!(".removing-{id}")) {return Err(invalid());}
+                    if exists && q.exists(){
+                        if target.symlink_metadata().is_ok(){return Err(invalid());}
+                        restore_rename(q,target)?;
+                    } else if !exists {remove_any(q)?;}
+                }
+                if exists && !target.join("data").exists(){return Err(invalid());}
+                let done=imported==exists;
+                entry.phase=if done {JournalPhase::Completed} else {JournalPhase::RolledBack};
+                store.write(&mut entry)?;
+                Ok(if done {"completed"} else {"rolled_back"})
+            }
             JournalOp::DeliveryApply => {
                 let db = db.ok_or_else(|| CasError::Journal("delivery recovery requires metadata".into()))?;
                 let plan_id = entry.db_row_id.as_deref()
@@ -553,7 +607,29 @@ pub(crate) fn repair_with_db(
                 Ok(if finish { "completed" } else { "rolled_back" })
             }
             JournalOp::DeleteWorkspace => {
-                if entry.phase < JournalPhase::Committed {
+                let committed = match (db, entry.db_row_id.as_deref()) {
+                    (Some(db), Some(id)) => db.deletion_committed(id, &entry.op_id)?
+                        || db.get_workspace(id)?.is_none(),
+                    _ => false,
+                };
+                if entry.phase < JournalPhase::Committed && !committed {
+                    // Older journals could miss the rename destination. Never discard an
+                    // ambiguous quarantine or silently close a missing workspace.
+                    if entry.quarantine_path.is_none()
+                        && entry.target_path.as_ref().is_some_and(|p| !p.exists())
+                        && let Some(id) = entry.db_row_id.as_deref()
+                    {
+                        let prefix = format!("del-ws-{id}-");
+                        let matches: Vec<_> = fs::read_dir(home.quarantine_dir())
+                            .map_err(|e| CasError::io(home.quarantine_dir(), e))?
+                            .flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+                            .map(|e| e.path()).collect();
+                        if matches.len() != 1 {
+                            return Err(CasError::Journal(format!("ambiguous deletion for {id}, inspect quarantine")));
+                        }
+                        entry.quarantine_path = matches.into_iter().next();
+                        store.write(&mut entry)?;
+                    }
                     let q_exists = entry
                         .quarantine_path
                         .as_ref()
@@ -581,7 +657,7 @@ pub(crate) fn repair_with_db(
                         Ok("restored")
                     } else {
                         if q_exists {
-                            remove_any(entry.quarantine_path.as_deref().unwrap())?;
+                            return Err(CasError::Journal("both workspace and quarantine exist, inspect both before repair".into()));
                         }
                         for temp in &entry.temp_paths {
                             remove_any(temp)?;
@@ -601,6 +677,12 @@ pub(crate) fn repair_with_db(
                         db.delete_workspace(ws_id)?;
                     }
                     cleanup_delete_ws_sidecars(home, &entry);
+                    if let Some(db) = db {
+                        // Persist the fact before retiring the transaction marker.
+                        entry.phase = JournalPhase::Committed;
+                        store.write(&mut entry)?;
+                        db.finish_deletion(&entry.op_id)?;
+                    }
                     if home.quarantine_dir().exists() {
                         fsync_dir(&home.quarantine_dir())?;
                     }

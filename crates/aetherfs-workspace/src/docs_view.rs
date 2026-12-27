@@ -688,12 +688,16 @@ impl WorkspaceManager {
         }
 
         let inputs_dir = work.join("inputs");
+        if inputs_dir.symlink_metadata().is_ok_and(|m|!m.is_dir()) {
+            return Err(path_escape_error("inputs must be a real directory"));
+        }
         fs::create_dir_all(&inputs_dir)?;
         let canon_inputs = fs::canonicalize(&inputs_dir)?;
 
         let dest_dir = match target_subdir.map(str::trim).filter(|s| !s.is_empty()) {
             Some(sub) => {
                 validate_rel_syntax(sub)?;
+                self.guard_input_change(ws_id, Path::new(sub))?;
                 let dir = inputs_dir.join(sub);
                 ensure_jailed_dirs(&inputs_dir, &canon_inputs, &dir)?;
                 dir
@@ -741,6 +745,9 @@ impl WorkspaceManager {
                     WorkspaceError::Io(e)
                 }
             })?;
+            if canon_src.starts_with(home.assets_dir()) {
+                return Err(path_escape_error("Use the project asset mount action for shared inputs"));
+            }
             if canon_src.starts_with(&canon_inputs) {
                 return Err(path_escape_error(format!(
                     "source `{}` is already inside `work/inputs`",
@@ -809,8 +816,15 @@ impl WorkspaceManager {
                 "inputs directory not found for workspace `{ws_id}`"
             )));
         }
+        if !inputs_dir.symlink_metadata()?.is_dir() {
+            return Err(path_escape_error("inputs must be a real directory"));
+        }
+        self.guard_input_change(ws_id, Path::new(rel_path))?;
         let canon_inputs = fs::canonicalize(&inputs_dir)?;
         let target = inputs_dir.join(rel_path);
+        if !target.parent().is_some_and(|p| p.canonicalize().is_ok_and(|d| d.starts_with(&canon_inputs))) {
+            return Err(path_escape_error("input parent is outside inputs"));
+        }
         let meta = fs::symlink_metadata(&target).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 WorkspaceError::NotFound(format!("input `{rel_path}` not found"))

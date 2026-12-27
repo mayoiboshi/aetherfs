@@ -1,6 +1,8 @@
 # AetherFS 2.0.0-rc.1
 
-2026-12-25 · macOS arm64 · 本机 APFS · SQLite schema 3
+macOS arm64 · 本机 APFS · 当前源码使用 SQLite schema 5
+
+本轮修改为本地源码，未发布新的安装包。`8af36ec` 对应的旧版程序使用 schema 3。首次打开非空旧库会写入备份并升级，切勿混用两个版本。先按下方流程演练完整回退。旧依赖底座必须用独立可信的原始依赖树重新运行相同的 `afs env build` 完成校验。没有可验证的原始内容时保留旧版本和完整副本。
 
 本地候选版适用于个人或小范围试点，建议从可恢复的项目副本开始。保留原始项目、独立备份和原版程序。未做开发者证书签名、公证、外部发布或生产数据迁移。不要把唯一一份工作数据放进候选版。
 
@@ -26,7 +28,7 @@ shasum -a 256 -c SHA256SUMS
 ## 数据安全与兼容性
 
 - 只有脚手架实际新建且设备号、文件号、创建时间仍一致的顶层 `scratch/` 作为临时区。它的内容在脱水、回滚或派生后不会保留。原有同名路径和旧工作区默认保留。历史版本从未存下的字节只能从其他备份找回。旧快照若无法证明曾保存当前用户的同名路径，回滚会拒绝覆盖。
-- 并发封版在同一工作区依次进行。繁忙超时后待前一请求结束再重试。Agent 运行时可封版，涉及替换目录的操作需等待。外部编辑器不受托管锁约束，脱水或回滚前先停止外部写入、关闭相关文件并保存检查点。
+- 同区托管写者独占，检查点可在运行中保存。并发封版在同一工作区依次进行。繁忙超时后待前一请求结束再重试。Agent 运行时可封版，涉及替换目录的操作需等待。外部编辑器不受托管锁约束，脱水或回滚前先停止外部写入、关闭相关文件并保存检查点。
 - 空间不足时停止写入并在卷上释放无关空间。保留整个数据目录的副本，运行同一入口的 `repair --json` 并查看 `errors` 和 `warnings`，再检查 `status --json`。如有未决日志、损坏记录或隔离文件，先核对内容，不要删除 `quarantine/` 或强行 GC。 中断时若保留了未提交的新目录，修复报告会说明位置。`quarantine/*.uncommitted` 保留至人工核对，GC 会跳过它。
 - 普通文件保存内容、权限和修改时间。未承诺保留 xattr、ACL、硬链接关系、特殊文件、非 UTF-8 路径或外部 Git 对象库。请勿对数据库、虚拟机镜像等持续写入的数据直接使用。APFS 共享块随写入变化，逻辑字节数和去重对象数不等于实测物理节省。
 - 未验证整机断电、跨卷与大规模长期运行。请勿混用版本或把独立试点目录当成唯一备份。源码构建需要 Rust 1.88 或以上、锁定依赖、Git，验收脚本还需要 Node.js 与 macOS 命令行工具。
@@ -55,4 +57,19 @@ bash tools/package-rc.sh /tmp/afs-fresh-release
 node tools/verify-trial.mjs /tmp/afs-fresh-release/AetherFS-2.0.0-rc.1-macos-arm64.tar.gz
 ```
 
-完整演练使用 `node tools/verify-rc.mjs target/release/afs /path/to/previous-v2-afs /path/to/repo-a /path/to/repo-b /path/to/repo-c`。旧程序须为 schema 2 的原始可执行文件，传 `-` 可略过升级演练。提供三个干净、受信任且独立的本地 Git 仓库。脚本仅读取原目录并在副本中演练，最终核对三个来源的完整文件摘要。
+完整演练使用 `node tools/verify-rc.mjs target/release/afs /path/to/previous-v2-afs /path/to/repo-a /path/to/repo-b /path/to/repo-c`。旧程序须为 schema 2、3 或 4 的原始可执行文件，传 `-` 可略过升级演练。提供三个干净、受信任且独立的本地 Git 仓库。脚本仅读取原目录并在副本中演练，最终核对三个来源的完整文件摘要。
+
+## 共享素材验收与恢复
+
+- `node tools/verify-ui.cjs target/release/afs --assets --alias` 使用独立数据目录验证两区挂载、卸载、删除保护、存档和项目设置。附加 `--webkit` 复测 WebKit。
+- `python3 tools/verify-scale.py target/release/afs --scenario assets` 导入 10,001 个测试文件，5 个工作区保存 20 次。子目录不可读时存档仍须成功，内容库新增对象须为零。
+- `bash tools/verify-space.sh target/release/afs` 在独立小卷验证跨卷素材导入、写满恢复和回滚。
+- 从 schema 4 升级后，已有本区文件保持原样。请随整个数据目录离线备份 `assets/`。原路径还原后，若根对象标识变化，使用 `afs asset verify --project "$PROJECT" "$ASSET" --rebind` 校验可信备份并重新关联。勿将其他版本的同名游戏替换到库中。
+
+## DeepSeek Harness 桌面启动验收
+
+`node tools/verify-ui.cjs target/release/afs --harness --alias` 检查两个独立工作区、精确路径、拒绝剪贴板权限、未安装及重新检测。附加 `--webkit` 可复测 WebKit。测试会模拟桌面唤起和剪贴板，不会发送任务。实际启动使用宿主命令 `afs dsh --ws "$WS"`。核对窗口和所打印的路径，在应用内选择该目录。
+
+## 交付状态验收
+
+执行 `node tools/verify-ui.cjs target/release/afs --delivery --alias`，追加 `--webkit` 可使用 WebKit 复测。测试创建独立本地仓库，实际执行预检、交付、合并与目录导出，覆盖改名分支、切换版本、失败重试、部分合并、窄屏和中英文深浅色。已存在的应用数据不需要迁移。

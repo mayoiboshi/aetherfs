@@ -21,7 +21,9 @@ struct DiffItem {
     mode: i64,
     size: u64,
     symlink_target: Option<String>,
+    // Content equality and the storage address differ for env references.
     known_hash: Option<String>,
+    blob_ref: Option<String>,
     path: Option<PathBuf>,
     preloaded: Option<Vec<u8>>,
 }
@@ -32,7 +34,7 @@ impl DiffItem {
             Ok(bytes.clone())
         } else if let Some(p) = &self.path {
             fs::read(p).map_err(|e| WorkspaceError::Io(std::io::Error::new(e.kind(), format!("read_bytes {}: {e}", p.display()))))
-        } else if let Some(h) = &self.known_hash {
+        } else if let Some(h) = &self.blob_ref {
             Ok(mgr.store.read_blob_bytes(h)?)
         } else {
             Ok(Vec::new())
@@ -49,10 +51,11 @@ fn load_snapshot_items(
     })?;
     let mut map = BTreeMap::new();
     for e in mgr.store.db().list_snapshot_entries(&snap.snap_id, None)? {
-        let known_hash = match e.blob_hash {
+        let known_hash = match e.blob_hash.clone() {
             Some(h) if h.starts_with("env:") => {
-                let bytes = mgr.store.read_blob_bytes(&h)?;
-                Some(aetherfs_cas::hash_bytes(&bytes))
+                let (id, path) = aetherfs_cas::parse_env_blob_ref(&h)
+                    .ok_or_else(|| WorkspaceError::UsageError("invalid env reference".into()))?;
+                Some(mgr.store.verify_env_file(&id, &path)?)
             }
             other => other,
         };
@@ -64,6 +67,7 @@ fn load_snapshot_items(
                 size: e.size_bytes.max(0) as u64,
                 symlink_target: e.symlink_target,
                 known_hash,
+                blob_ref: e.blob_hash,
                 path: None,
                 preloaded: None,
             },
@@ -139,6 +143,7 @@ fn scan_tree_into(
             size: meta.len(),
             symlink_target,
             known_hash: None,
+            blob_ref: None,
             path: Some(entry.path().to_path_buf()),
             preloaded: None,
         };
@@ -248,6 +253,9 @@ impl WorkspaceManager {
                             n.symlink_target.clone().unwrap_or_default().into_bytes(),
                         )
                     } else {
+                        if o.mode == n.mode && o.known_hash.is_some() && o.known_hash == n.known_hash {
+                            continue;
+                        }
                         let ob = o.read_bytes(self)?;
                         let nb = n.read_bytes(self)?;
                         if ob == nb && o.mode == n.mode {

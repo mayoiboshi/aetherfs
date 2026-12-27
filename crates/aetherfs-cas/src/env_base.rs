@@ -1,7 +1,10 @@
+use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::time::{Duration, Instant};
 use std::path::{Path, PathBuf};
 
-use aetherfs_apfs::{clone_path, fsync_dir, measure_tree_usage, remove_tree_force};
+use aetherfs_apfs::{clone_path, fsync_dir, measure_tree_usage};
 use serde::{Deserialize, Serialize};
 
 use crate::CasError;
@@ -56,7 +59,78 @@ pub(crate) fn normalize_mount_relpath(rel: &Path) -> Result<String, CasError> {
     Ok(trimmed.to_string())
 }
 
+// A single seal protects the full tree on reuse. Per-file digests allow a
+// snapshot to validate just the referenced files, even after an unmount.
+fn manifest(root: &Path) -> Result<BTreeMap<String, String>, CasError> {
+    if !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err(CasError::InvalidInput(format!(
+            "invalid env tree {}",
+            root.display()
+        )));
+    }
+    let mut files = BTreeMap::new();
+    for e in walkdir::WalkDir::new(root).min_depth(1).follow_links(false) {
+        let e = e.map_err(|e| CasError::io(root, std::io::Error::other(e)))?;
+        let p = e.path();
+        let name = p
+            .strip_prefix(root)
+            .unwrap()
+            .to_str()
+            .ok_or_else(|| CasError::InvalidInput("non-UTF8 env path".into()))?;
+        let meta = p.symlink_metadata().map_err(|e| CasError::io(p, e))?;
+        let mode = meta.permissions().mode() & 0o7777;
+        let value = if meta.is_file() {
+            format!("file:{mode}:{}", hash_file(p)?)
+        } else if meta.is_dir() {
+            format!("dir:{mode}")
+        } else if meta.is_symlink() {
+            let target = fs::read_link(p).map_err(|e| CasError::io(p, e))?;
+            format!(
+                "link:{}",
+                blake3::hash(target.as_os_str().as_encoded_bytes())
+            )
+        } else {
+            return Err(CasError::InvalidInput(format!(
+                "unsupported env file {name}"
+            )));
+        };
+        files.insert(name.to_owned(), value);
+    }
+    let seal = crate::hash_bytes(&serde_json::to_vec(&files)?);
+    files.insert(String::new(), seal);
+    Ok(files)
+}
+
 impl CasStore {
+    pub fn env_content_hash(&self, id: &str, path: &str) -> Result<String, CasError> {
+        self.db.env_signature(id, path)?
+            .filter(|s| s.starts_with("file:"))
+            .and_then(|s| s.rsplit_once(':').map(|(_, h)| h.to_owned()))
+            .ok_or_else(|| CasError::InvalidInput(format!(
+                "No verified digest for {id}/{path}. Verify a trusted original with afs env build first.")))
+    }
+
+    pub fn verify_env_file(&self, id: &str, path: &str) -> Result<String, CasError> {
+        let p = self.env_blob_source_path(id, path);
+        let expected = self.env_content_hash(id, path)?;
+        if !p.symlink_metadata().is_ok_and(|m| m.is_file()) || hash_file(&p)? != expected {
+            return Err(CasError::InvalidInput(format!(
+                "dependency content changed: {id}/{path}"
+            )));
+        }
+        Ok(expected)
+    }
+
+    fn verify_env_tree(&self, id: &str) -> Result<(), CasError> {
+        let seal = self.db.env_signature(id, "")?;
+        if seal.is_none() || manifest(&self.home.env_base_tree(id))?.get("") != seal.as_ref() {
+            return Err(CasError::InvalidInput(format!(
+                "unverified or changed env base {id}. Verify the original with afs env build"
+            )));
+        }
+        Ok(())
+    }
+
     /// Builds (or idempotently reuses) a lockfile dependency base.
     ///
     /// The dependency directory `source_tree_dir` is cloned into `env/<env_id>/tree/`
@@ -74,7 +148,8 @@ impl CasStore {
             return Err(CasError::InvalidInput("kind must not be empty".into()));
         }
         let mount_norm = normalize_mount_relpath(mount_relpath)?;
-        let src_meta = fs::metadata(source_tree_dir).map_err(|e| CasError::io(source_tree_dir, e))?;
+        let src_meta =
+            fs::metadata(source_tree_dir).map_err(|e| CasError::io(source_tree_dir, e))?;
         if !src_meta.is_dir() {
             return Err(CasError::InvalidInput(format!(
                 "source_tree_dir is not a directory: {}",
@@ -87,28 +162,55 @@ impl CasStore {
             None => hash_file(lockfile_path)?,
         };
 
-        if let Some(existing) =
-            self.db
-                .find_env_base_by_key(kind, &lockfile_hash, &mount_norm)?
-        {
-            let tree = self.home.env_base_tree(&existing.env_id);
-            if tree.is_dir() {
-                let now = now_rfc3339();
-                self.db.touch_env_base(&existing.env_id, &now)?;
-                let mut updated = existing;
-                updated.last_used_at = now;
-                return Ok(updated);
-            }
-            let old_base_dir = self.home.env_base_dir(&existing.env_id);
-            Self::remove_path_force(&old_base_dir)?;
-            self.db.delete_env_base(&existing.env_id)?;
-        }
-
+        let _maintenance = self.home.maintenance_guard(false)?;
         let identity = format!("{kind}:{lockfile_hash}:{mount_norm}");
         let digest = blake3::hash(identity.as_bytes()).to_hex().to_string();
         let env_id = format!("env-{}", &digest[..16]);
         let base_dir = self.home.env_base_dir(&env_id);
         let final_tree = self.home.env_base_tree(&env_id);
+        let lock = self.home.env_dir().join(format!(".{env_id}.lock"));
+        let begin = Instant::now();
+        let _publisher = loop {
+            match aetherfs_apfs::try_operation_lock(&lock, true) {
+                Ok(guard) => break guard,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        && begin.elapsed() < Duration::from_secs(120) =>
+                {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Err(e) => return Err(CasError::io(&lock, e)),
+            }
+        };
+        if let Some(mut existing) =
+            self.db
+                .find_env_base_by_key(kind, &lockfile_hash, &mount_norm)?
+        {
+            if self.db.env_signature(&existing.env_id, "")?.is_none() {
+                // Legacy bases have no historical digest. Only seal on an explicit
+                // build with an independently supplied matching source tree.
+                let stored = manifest(&final_tree)?;
+                if source_tree_dir.canonicalize().ok() == final_tree.canonicalize().ok()
+                    || stored != manifest(source_tree_dir)?
+                {
+                    return Err(CasError::InvalidInput(format!(
+                        "cannot verify legacy base {env_id}"
+                    )));
+                }
+                self.db.seal_env(&existing, false, &stored)?;
+            } else {
+                self.verify_env_tree(&existing.env_id)?;
+            }
+            existing.last_used_at = now_rfc3339();
+            self.db
+                .touch_env_base(&existing.env_id, &existing.last_used_at)?;
+            return Ok(existing);
+        }
+        if base_dir.symlink_metadata().is_ok() {
+            return Err(CasError::InvalidInput(format!(
+                "unregistered {env_id}, inspect and run afs repair"
+            )));
+        }
 
         let staging = self
             .home
@@ -119,6 +221,7 @@ impl CasStore {
             format!("envbuild-{env_id}-{}", random_hex_suffix(4)),
         );
         journal.target_path = Some(base_dir.clone());
+        journal.detail = Some("sealed-env".into());
         journal.temp_paths = vec![staging.clone()];
         journal.db_table = Some("env_bases".to_string());
         journal.db_row_id = Some(env_id.clone());
@@ -129,19 +232,17 @@ impl CasStore {
             fs::create_dir_all(&staging).map_err(|e| CasError::io(&staging, e))?;
             let staged_tree = staging.join("tree");
             clone_path(source_tree_dir, &staged_tree)?;
+            let entries = manifest(&staged_tree)?;
+            let usage = measure_tree_usage(&staged_tree)?;
 
             journal.phase = JournalPhase::Prepared;
             journals.write(&mut journal)?;
 
-            if base_dir.exists() {
-                remove_tree_force(&base_dir)?;
-            }
             fs::create_dir_all(self.home.env_dir())
                 .map_err(|e| CasError::io(self.home.env_dir(), e))?;
             fs::rename(&staging, &base_dir).map_err(|e| CasError::io(&base_dir, e))?;
             fsync_dir(&self.home.env_dir())?;
 
-            let usage = measure_tree_usage(&final_tree)?;
             let now = now_rfc3339();
             let record = EnvBaseRecord {
                 env_id: env_id.clone(),
@@ -159,7 +260,7 @@ impl CasStore {
                 created_at: now.clone(),
                 last_used_at: now,
             };
-            self.db.insert_env_base(&record)?;
+            self.db.seal_env(&record, true, &entries)?;
             Ok(record)
         })();
 
@@ -173,14 +274,13 @@ impl CasStore {
             }
             Err(err) => {
                 let _ = Self::remove_path_force(&staging);
-                if !journal.phase.is_committed() {
-                    let _ = Self::remove_path_force(&base_dir);
-                    let _ = self.db.delete_env_base(&env_id);
+                // Never erase a final directory or a row on a failed build.
+                // A rename may have succeeded. Repair can reconcile it against
+                // the transactionally published seal while holding maintenance.
+                if !base_dir.exists() {
                     journal.phase = JournalPhase::RolledBack;
-                } else {
-                    journal.phase = JournalPhase::Completed;
+                    let _ = journals.write(&mut journal);
                 }
-                let _ = journals.write(&mut journal);
                 Err(err)
             }
         }
@@ -226,6 +326,7 @@ impl CasStore {
             )));
         }
 
+        self.verify_env_tree(env_id)?;
         let dest = work_dir.join(&record.mount_relpath);
         if dest.exists() || fs::symlink_metadata(&dest).is_ok() {
             return Err(CasError::InvalidInput(format!(
@@ -250,6 +351,7 @@ impl CasStore {
     /// Reclaims unreferenced `env_bases` (not referenced by any non-removed workspace).
     /// Returns the list of env bases that were (or in dry-run would be) reclaimed.
     pub fn gc_env_bases(&self, apply: bool) -> Result<Vec<EnvBaseRecord>, CasError> {
+        let _maint = self.home.maintenance_guard(apply)?;
         let candidates = self.env_gc_candidates()?;
         if !apply {
             return Ok(candidates);

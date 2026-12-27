@@ -149,7 +149,7 @@ pub(crate) fn git_raw_stdout(repo_dir: &Path, args: &[&str]) -> Option<Vec<u8>> 
 /// Computes change status map relative to fixed `base_commit` when provided:
 /// combines `git diff --name-status -z <base_commit>` (committed + uncommitted changes vs base)
 /// with untracked files from `git ls-files --others --exclude-standard -z`.
-pub(crate) fn git_change_status_map(repo_dir: &Path, base_commit: Option<&str>) -> HashMap<String, char> {
+pub fn git_change_status_map(repo_dir: &Path, base_commit: Option<&str>) -> HashMap<String, char> {
     if let Some(base) = base_commit.filter(|b| !b.trim().is_empty()) {
         if !crate::git_util::git_success(
             repo_dir,
@@ -199,7 +199,7 @@ pub(crate) fn git_change_status_map(repo_dir: &Path, base_commit: Option<&str>) 
     }
 
     let mut map = HashMap::new();
-    let Some(raw) = git_raw_stdout(repo_dir, &["status", "--porcelain=v1", "-z"]) else {
+    let Some(raw) = git_raw_stdout(repo_dir, &["status", "--porcelain=v1", "-z", "-uall"]) else {
         return map;
     };
     let parts: Vec<&[u8]> = raw.split(|b| *b == 0).filter(|s| !s.is_empty()).collect();

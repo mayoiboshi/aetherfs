@@ -1,0 +1,193 @@
+// Request IDs also protect A → B → A, where checking only the ID is insufficient.
+let workspaceRequest = 0;
+
+function loadedWorkspace(id) {
+  return !!id && state.selectedWsId === id && state.detailResp?.detail?.workspace?.ws_id === id;
+}
+
+/** @typedef {{workspace: {ws_id:string}, git_repos: Array<object>}} WorkspaceDetail */
+/** @param {{detail:WorkspaceDetail, managed:boolean, active_session:?object}} response */
+function acceptWorkspace(id, response, ctx, versions) {
+  const deliveries = versions?.deliveries || [];
+  if (response?.detail?.workspace?.ws_id !== id || (ctx && ctx.ws_id !== id) ||
+      deliveries.some(d => d.ws_id !== id)) {
+    throw new Error(L("工作区数据不匹配，请重试", "Workspace mismatch. Retry."));
+  }
+  return {detailResp: response, contextResp: ctx, deliveriesData: deliveries};
+}
+
+async function refreshWorkspaceData() {
+  const wsId = state.selectedWsId;
+  if (!wsId) return false;
+  const seq = ++workspaceRequest;
+  let responses;
+  try {
+    responses = await Promise.all([
+    apiFetch("/api/workspaces/" + encodeURIComponent(wsId)),
+    apiFetch("/api/workspaces/" + encodeURIComponent(wsId) + "/context").catch(() => null),
+    apiFetch("/api/workspaces/" + encodeURIComponent(wsId) + "/deliveries").catch(() => ({ deliveries: [] }))
+    ]);
+    if (state.selectedWsId !== wsId || seq !== workspaceRequest) return false;
+    const [detailRes, ctxRes, delivRes] = responses;
+    const accepted = acceptWorkspace(wsId, detailRes, ctxRes, delivRes);
+    Object.assign(state, accepted, { workspaceError: null });
+  } catch (err) {
+    if (state.selectedWsId !== wsId || seq !== workspaceRequest) return false;
+    state.detailResp = state.contextResp = null;
+    state.deliveriesData = [];
+    state.workspaceError = localizeError(err);
+    throw err;
+  }
+  const detailRes = state.detailResp;
+
+  if (detailRes.detail && detailRes.detail.workspace && detailRes.detail.workspace.project_id) {
+    apiFetch("/api/projects/" + encodeURIComponent(detailRes.detail.workspace.project_id))
+      .then(pd => { if (seq === workspaceRequest && state.selectedWsId === wsId) { state.projectDetailCache = pd; if (state.activeTab === "space") refreshCurrentView(); } })
+      .catch(() => {});
+  }
+  return true;
+}
+
+async function selectWorkspace(wsId, opts) {
+  const options = opts || {};
+  if (state.modal) closeModal({clearStack: true, restoreFocus: false});
+  workspaceRequest++;
+  state.review = null;
+  state.workspaceError = null;
+  state.detailResp = state.contextResp = null;
+  state.lastPollFingerprint = null;
+  state._lastCtxPollFp = null;
+  if (wsId) state._explicitLedger = false;
+  state.selectedWsId = wsId;
+  if (!options.keepTab) state.activeTab = options.tab || "task";
+  if (wsId && state.activeTab === "space") loadLedger();
+  state.previewCache = {};
+  state.previewError = null;
+  state.diffReport = null;
+  state.diffError = null;
+  state.diffFrom = "";
+  state.diffTo = "live";
+  state.activeDiffFrom = null;
+  state.lastMaterialized = null;
+  state.wsInfoOpen = false;
+  state.noticeOpen = false;
+  state.histDiffOpen = false;
+  state.selectedFile = null;
+  state.draftPreviewPublished = false;
+  state.selectedDeliveryId = null;
+  state.selectedDeliveryDetail = null;
+  state.deliveryDetailLoading = false;
+  state.deliveryDetailError = null;
+  deliveryDetailRequest++;
+  state.deliveriesData = [];
+  state.lastMaterializedDelivery = null;
+  state.artifactVersions = [];
+  state.selectedVersionId = null;
+  state.versionPreview = null;
+  state.versionCompareDraft = null;
+  state.projectDetailCache = null;
+  resetCodeViewState(false);
+  state.docsView = { loadedKey: null, root: "docs", loading: false, error: null, tree: null, search: "", collapsed: {}, selectedPath: null, focusedPath: null, fileLoading: false, fileError: null, file: null, viewMode: "rendered" };
+  state.inputsView = { loadedKey: null, root: "inputs", loading: false, error: null, tree: null, search: "", collapsed: {}, selectedPath: null, focusedPath: null, fileLoading: false, fileError: null, file: null, viewMode: "rendered" };
+  state.artifactsView = { loadedKey: null, root: "artifacts", loading: false, error: null, tree: null, search: "", collapsed: {}, selectedPath: null, focusedPath: null, fileLoading: false, fileError: null, file: null, viewMode: "rendered" };
+  overviewAssetsSeq++;
+  state.overviewAssets = { wsId: null, loading: false, sessions: [], artifactsTree: null, docsTree: null };
+  if (state.briefDrawerOpen) closeBriefDrawer(false);
+  state.lastPromotedInfo = null;
+  ["docsView", "inputsView", "artifactsView"].forEach(k => {
+    state["_" + k + "TreeSeq"] = (state["_" + k + "TreeSeq"] || 0) + 1;
+    state["_" + k + "FileSeq"] = (state["_" + k + "FileSeq"] || 0) + 1;
+  });
+  closeDrawer(false);
+  if (!options.fromRoute) syncRouteHash(false);
+  render();
+
+  if (!wsId) {
+    state.detailResp = null;
+    state.contextResp = null;
+    render();
+    return;
+  }
+  try {
+    if (!await refreshWorkspaceData()) return;
+  } catch {
+    // The destination-specific error and retry action replace the old content.
+  }
+  render();
+
+  if (state.selectedWsId === wsId && state.detailResp) {
+    if (state.activeTab === "deliveries") {
+      ensureDeliveryDetailLoaded();
+      if (state.selectedFile) loadFilePreview(state.selectedFile);
+      ensureFolderTreeLoaded("artifactsView");
+    } else if (state.activeTab === "code") {
+      ensureCodeTreeLoaded();
+    } else if (state.activeTab === "docs") {
+      ensureDocsTreeLoaded();
+    } else if (state.activeTab === "inputs") {
+      ensureFolderTreeLoaded("inputsView");
+    } else if (state.activeTab === "history") {
+      loadArtifactVersions();
+    }
+  }
+}
+
+
+function ledgerTime() {
+  if (state.ledgerBusy) return L("正在测量…", "Measuring…");
+  if (state.ledgerError) return state.ledgerError;
+  const measured = globalSpace().measured_at;
+  return measured ? fmtDate(measured) : L("查看用量", "Measure usage");
+}
+
+async function loadLedger() {
+  if (state.ledgerBusy) return;
+  state.ledgerBusy = true;
+  state.ledgerError = null;
+  try {
+    const result = await apiFetch("/api/status");
+    if (state.authed) state.ledger = result;
+  } catch (e) {
+    state.ledgerError = localizeError(e);
+  } finally {
+    state.ledgerBusy = false;
+    if (state.authed) {
+      renderSidebar();
+      if (state.modal?.kind === "ledger") renderModal();
+      else if (state.activeTab === "space") render();
+    }
+  }
+}
+
+async function pollIdleState() {
+  const idle = () => state.authed && !document.hidden && !state.modal && !state.refreshing &&
+    !document.activeElement?.matches("input,textarea,select,[contenteditable]");
+  if (state.polling || !idle()) return;
+  const before = state.status, seq = workspaceRequest, id = state.selectedWsId;
+  state.polling = true;
+  try {
+    const next = await apiFetch("/api/activity", { keepAuthState: true });
+    if (!idle() || before !== state.status || seq !== workspaceRequest || id !== state.selectedWsId) return;
+    if (JSON.stringify(before) === JSON.stringify(next)) return;
+    const current = data => data?.workspaces?.find(w => w.ws_id === id);
+    state.status = next;
+    renderSidebar();
+    if ((id && !current(next)) || (!id && !state._explicitLedger && getWorkspaces().length)) {
+      await selectWorkspace(defaultWorkspaceCandidate(), {keepTab:true});
+    } else if (id && JSON.stringify(current(before)) !== JSON.stringify(current(next))) {
+      if (await refreshWorkspaceData()) {
+        render();
+        if (state.activeTab === "code") await ensureCodeTreeLoaded(true);
+        if (state.activeTab === "task") ensureOverviewAssetsLoaded(true);
+        if (state.activeTab === "deliveries") ensureDeliveryDetailLoaded(true);
+        if (state.activeTab === "history") loadArtifactVersions();
+        if (state.activeTab === "docs") ensureFolderTreeLoaded("docsView", true);
+        if (state.activeTab === "inputs") ensureFolderTreeLoaded("inputsView", true);
+      }
+    } else render();
+  } catch (e) {
+    if (!state.detailResp && state.workspaceError) render();
+  } finally {
+    state.polling = false;
+  }
+}

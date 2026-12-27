@@ -398,3 +398,64 @@ fn workspace_add_repo_binds_explicit_baselines_and_mounts_env() {
         .unwrap();
     assert!(cfg.deny_write.contains(&origin.canonicalize().unwrap()));
 }
+
+#[test]
+fn snapshot_membership_survives_new_repo_fork_spawn_and_rollback() {
+    let (tmp, _, mgr) = setup();
+    let origin = tmp.path().join("external");
+    init_subrepo(&origin, "lib");
+    fs::write(origin.join("local.txt"), "inherited").unwrap();
+    let ws = mgr.spawn(Default::default()).unwrap();
+    let id = &ws.workspace.ws_id;
+    let before = mgr.checkpoint(id, None).unwrap().snapshot.snap_id;
+    let binding = mgr
+        .workspace_add_repo(AddWorkspaceRepoRequest {
+            ws_id: id.clone(),
+            origin_path: origin,
+            rel_path: "repos/lib".into(),
+            rev: None,
+            include_local: true,
+            origin_url: None,
+        })
+        .unwrap();
+    let after = mgr.checkpoint(id, None).unwrap().snapshot.snap_id;
+    for (snap, present) in [(&before, false), (&after, true)] {
+        let fork = mgr.fork(snap, None, Default::default()).unwrap();
+        let spawned = mgr
+            .spawn(SpawnRequest {
+                source: SpawnSource::Snapshot {
+                    snap_id: snap.clone(),
+                },
+                ..Default::default()
+            })
+            .unwrap();
+        mgr.rollback(id, snap).unwrap();
+        for dest in [id, &fork.workspace.ws_id, &spawned.workspace.ws_id] {
+            let d = mgr.workspace_detail(dest).unwrap();
+            assert_eq!(d.paths.work.join("repos/lib/.git").is_dir(), present);
+            assert_eq!(d.workspace_repos.len(), usize::from(present));
+            assert_eq!(d.workspace.include_local, present);
+            assert_eq!(!d.inherited_changes.is_empty(), present);
+            if present {
+                assert_eq!(d.workspace_repos[0].base_commit, binding.base_commit);
+            }
+            assert!(
+                mgr.diff(dest, Some(snap), Some("live"))
+                    .unwrap()
+                    .files
+                    .is_empty()
+            );
+            let del = mgr
+                .delivery_create(DeliveryCreateRequest {
+                    ws_id: dest.clone(),
+                    title: "check".into(),
+                    summary: None,
+                    evidence: vec![],
+                    commit_message: None,
+                    branch: None,
+                })
+                .unwrap();
+            assert_eq!(del.repos.len(), usize::from(present));
+        }
+    }
+}

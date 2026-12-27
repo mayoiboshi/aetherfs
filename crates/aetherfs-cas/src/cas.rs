@@ -20,7 +20,7 @@ pub fn hash_bytes(bytes: &[u8]) -> String {
 pub fn hash_file(src: &Path) -> Result<String, CasError> {
     let mut file = fs::File::open(src).map_err(|e| CasError::io(src, e))?;
     let mut hasher = blake3::Hasher::new();
-    let mut buf = [0u8; 128 * 1024];
+    let mut buf = [0u8; 16 * 1024];
     loop {
         let n = file.read(&mut buf).map_err(|e| CasError::io(src, e))?;
         if n == 0 {
@@ -89,6 +89,11 @@ impl CasStore {
         Self { home, db }
     }
 
+    pub fn for_managed_request(mut self, session_id: &str) -> Self {
+        self.db.set_request_session(session_id);
+        self
+    }
+
     pub fn home(&self) -> &AetherHome {
         &self.home
     }
@@ -112,15 +117,30 @@ impl CasStore {
 
     /// Stores `src` as a compressed read-only blob, deduplicating by BLAKE3 hash.
     pub fn put_file(&self, src: &Path) -> Result<BlobRecord, CasError> {
-        self.store_file(src, true)
+        self.store_file(src, true, None)
     }
 
     /// Hot checkpoints already have a stable COW source, so keep its extents shared.
     pub fn put_snapshot_file(&self, src: &Path) -> Result<BlobRecord, CasError> {
-        self.store_file(src, false)
+        self.store_file(src, false, None)
     }
 
-    fn store_file(&self, src: &Path, compress: bool) -> Result<BlobRecord, CasError> {
+    /// The caller keeps a shared maintenance lease until committing the
+    /// returned rows. Interrupted captures leave only unreferenced CAS files.
+    pub fn stage_snapshot_file(
+        &self,
+        path: &Path,
+        pending: &mut std::collections::HashMap<String, BlobRecord>,
+    ) -> Result<String, CasError> {
+        Ok(self.store_file(path, false, Some(pending))?.hash)
+    }
+
+    fn store_file(
+        &self,
+        src: &Path,
+        compress: bool,
+        pending: Option<&mut std::collections::HashMap<String, BlobRecord>>,
+    ) -> Result<BlobRecord, CasError> {
         let meta = fs::metadata(src).map_err(|e| CasError::io(src, e))?;
         if !meta.is_file() {
             return Err(CasError::InvalidInput(format!(
@@ -130,12 +150,28 @@ impl CasStore {
         }
 
         let hash = hash_file(src)?;
+        if let Some(record) = pending.as_ref().and_then(|m| m.get(&hash)) {
+            return Ok(record.clone());
+        }
+        let record_blob = |record: &BlobRecord| -> Result<(), CasError> {
+            if let Some(rows) = pending {
+                rows.insert(record.hash.clone(), record.clone());
+                Ok(())
+            } else {
+                self.db.insert_blob(record)
+            }
+        };
         let final_path = self.blob_path(&hash);
 
         let existing_db = self.db.get_blob(&hash)?;
         if final_path.is_file() {
             if let Some(rec) = existing_db {
                 return Ok(rec);
+            }
+            if hash_file(&final_path)? != hash {
+                return Err(CasError::InvalidInput(format!(
+                    "corrupt unindexed blob {hash}"
+                )));
             }
             // File exists on disk but DB row is missing (e.g. interrupted earlier write): refresh stats & record.
             let st = fs::metadata(&final_path).map_err(|e| CasError::io(&final_path, e))?;
@@ -148,7 +184,7 @@ impl CasStore {
                 compressed,
                 created_at: now_rfc3339(),
             };
-            self.db.insert_blob(&rec)?;
+            record_blob(&rec)?;
             return Ok(rec);
         }
 
@@ -174,7 +210,9 @@ impl CasStore {
                 aetherfs_apfs::fsync_dir(final_path.parent().unwrap())?;
                 Ok::<_, CasError>((meta.len(), meta.st_blocks() * 512, compressed))
             })();
-            if result.is_err() { let _ = fs::remove_file(&tmp); }
+            if result.is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
             result?
         };
         let rec = BlobRecord {
@@ -186,7 +224,7 @@ impl CasStore {
                 .map(|r| r.created_at)
                 .unwrap_or_else(now_rfc3339),
         };
-        self.db.insert_blob(&rec)?;
+        record_blob(&rec)?;
         Ok(rec)
     }
 
@@ -264,16 +302,26 @@ impl CasStore {
     /// Also supports immutable `env:<env_id>:<subpath>` references into `env/<env_id>/tree/`.
     pub fn read_blob_bytes(&self, hash: &str) -> Result<Vec<u8>, CasError> {
         if hash.starts_with("env:") {
-            let (env_id, subpath) = parse_env_blob_ref(hash)
-                .ok_or_else(|| CasError::InvalidHash(hash.to_string()))?;
+            let (env_id, subpath) =
+                parse_env_blob_ref(hash).ok_or_else(|| CasError::InvalidHash(hash.to_string()))?;
             let path = self.env_blob_source_path(&env_id, &subpath);
-            return fs::read(&path).map_err(|e| {
+            let bytes = fs::read(&path).map_err(|e| {
                 if e.kind() == io::ErrorKind::NotFound {
-                    CasError::NotFound(format!("env base file {} not found at {}", hash, path.display()))
+                    CasError::NotFound(format!(
+                        "env base file {} not found at {}",
+                        hash,
+                        path.display()
+                    ))
                 } else {
                     CasError::io(&path, e)
                 }
-            });
+            })?;
+            if hash_bytes(&bytes) != self.env_content_hash(&env_id, &subpath)? {
+                return Err(CasError::InvalidInput(format!(
+                    "dependency content changed: {hash}"
+                )));
+            }
+            return Ok(bytes);
         }
         validate_hash(hash)?;
         let path = self.blob_path(hash);

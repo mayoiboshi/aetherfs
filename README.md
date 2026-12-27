@@ -2,6 +2,54 @@
 
 本地候选版面向 Apple Silicon Mac、APFS 和可恢复项目副本。首次使用、完整备份、原路径回退和验收命令见 [发布说明](RELEASE.md)。
 
+## 同时运行两个任务
+
+每个写任务使用独立的工作区。以下示例使用全新的测试目录，与原始项目位于同一 APFS 卷。把 `./project-copy` 换成自己的项目副本。
+
+```sh
+cargo build --release --locked
+export PATH="$PWD/target/release:$PATH"
+export AETHERFS_HOME="$(mktemp -d)"
+afs spawn --from ./project-copy --name subtitles --json
+afs spawn --from ./project-copy --name gestures --json
+afs status --quick --json
+afs ui --port 0 --open
+```
+
+在工作台分别选择两个任务，点击「启动 Agent」。有 CLI 时默认托管启动。也可以在两个终端使用同一个 `AETHERFS_HOME` 和各自的 `afs codex --ws <ID>`。脚本使用完整 ID。每个工作区只允许一个托管写者，第二次启动返回 `WORKSPACE_BUSY`。另开任务时可选已保存的快照或同源项目，未存档的编辑不会自动跟过去。
+
+- 在「概览 → 最近会话」可继续同一工作区的 Codex 会话。已命名且持久保存的 `codex exec` 任务也会显示，未命名批处理、已归档任务和子代理会话保持隐藏。
+- 进入工作区后先执行 `afs whereami --json --json-errors` 核对目录，再执行 `afs context --ws "$WS" --json`。`latest_checkpoint` 对应当前 HEAD，回滚后指向恢复的版本。
+- 需要保留成果时，先发布文件，再定稿。检查 `artifact_review` 中的 `draft_hash`、`version_num`、`export_hash` 和 `in_git`。定稿确认只接受已预检的计划。改过目标后必须重新预检。
+- 快速查询用 `afs status --quick --json`，托管会话只能查自己的工作区。详细账本用 `afs status --json`。保留成果前请独立导出或备份，临时目录会被系统清理。
+
+实施顺序和验证数据见 [改进计划与验收](PLAN.md)。当前源码使用 schema 5。试用、升级与回退请先阅读 [发布说明](RELEASE.md)。
+
+## 项目共享素材库
+
+一个项目可以维护一份游戏原作或大型数据集，工作区按需使用。在工作台打开「素材 → 项目素材库」，选择「导入素材」。默认同时挂载到当前活动工作区，也可以取消勾选。其他工作区在同一页面点「挂载到本区」。项目设置中也可管理整个库。只有一个工作区需要的普通文件仍可放在「本区文件」，这些文件会随工作区正常存档。
+
+以下命令在宿主机执行。带 $ 的变量表示前一步返回的项目、工作区和素材编号。
+
+```sh
+afs asset import --project "$PROJECT" ./SampleGame --name SampleGame --json
+afs asset list --project "$PROJECT"
+afs asset mount --ws "$ANALYSIS_WS" "$ASSET"
+afs asset mount --ws "$PORT_WS" "$ASSET"
+afs asset list --ws "$PORT_WS"
+afs context --ws "$PORT_WS" --json
+afs checkpoint --ws "$PORT_WS" -m "确认输入版本" --json
+afs asset unmount --ws "$ANALYSIS_WS" "$ASSET"
+```
+
+- 每次显式导入会读取一次文件内容。同项目内容一致时沿用已有 ID 和名称，不同版本请使用不同名称。支持单个文件、自包含目录及目录内有效的相对链接。来源保持原样，同卷用 APFS 克隆，跨卷复制一份。
+- 工作区的 `inputs/SampleGame` 是到项目库的只读链接。不会覆盖同名本区文件。托管写者运行时禁止调整挂载。Agent 可从 `afs context --json` 的 `mounted_assets` 读取名称、编号和摘要。临时输出写入 `scratch/`，成果写入 `artifacts/`。
+- 检查点的 `asset_ids` 和入口记录保存引用，不遍历挂载目录，不将游戏字节写入 CAS。回滚、分叉和复水会恢复当时的挂载，带引用的快照限同一项目使用。新建普通工作区从空挂载列表开始。根 Git 仓库的候选交付排除共享入口，手动暂存时会拒绝定稿。
+- 卸载只移除当前入口。有工作区或历史存档在用时无法删除，常规 GC 不删除素材。确认引用均为零后才可以用 `afs asset remove --project "$PROJECT" "$ASSET" --confirm` 删除库内副本。删除项目也需要先清空库。
+- 只读文件权限防止普通写入，`afs run` 另行禁止向库写入。直接使用桌面应用的文件所有者仍能主动改权限。日常操作只核对挂载入口、根对象身份及只读状态，深层内容检查需显式执行 `afs asset verify --project "$PROJECT" "$ASSET"`。
+- 备份必须包含 `assets/`、工作区和元数据。完整离线副本恢复至原路径后，如果文件标识变化，停止写者，确认备份来源可信，再逐份执行 `afs asset verify --project "$PROJECT" "$ASSET" --rebind`。只有整棵树与已存摘要匹配时才会更新文件标识。
+- 工作台提供 `GET/POST /api/projects/{id}/assets`、`POST /api/projects/{id}/assets/{asset}/verify`、`DELETE /api/projects/{id}/assets/{asset}`（请求体 `{"confirm":"<asset-id>"}`），以及 `GET /api/workspaces/{id}/assets` 和 `POST /api/workspaces/{id}/assets/{asset}/{mount|unmount|reveal}`。导入时传 `source_path` 和可选 `name`，选择本机路径即可。
+
 ## 构建与验收独立试用包
 
 请在 Apple Silicon Mac 的 APFS 卷上构建，输出目录须为新目录。验收脚本需要 Node.js、Git 和本机可用的回环端口。
@@ -26,7 +74,9 @@ AetherFS 是面向 macOS（APFS）的统一 Agent 工作区与存储底座：同
 - **可验证依赖增量 CAS（Stage 4）**：对挂载在 `work/`（含子仓路径）下的 `env_base` 目录，未修改且权限一致的文件在快照中记录不可变引用 `blob_hash = "env:<env_id>:<subpath>"`，不重复写入 `cas/`；恢复时直接从 `env/<env_id>/tree/` 通过 APFS `clonefile` 零拷贝还原。任何内容、大小或 `mode` 发生变化的文件仍按普通 BLAKE3 对象完整写入 `cas/`，本地依赖改动不丢失。`env:` 引用会计入 `referenced_env_ids()`，即使工作区后来解绑了 `env_id`，只要还有快照引用，`afs gc --apply --include-env` 就不会回收对应 `env_base`。
 - **旧快照迁移**。缺少 `snapshot_git` 的快照只允许浏览文件。历史文件列表不能证明当时没有仓库，`afs repair --migrate-legacy` 会保留全部旧记录，只为仍以旧快照作为 HEAD 的活跃工作区保存一份当前检查点。`afs repair` 会处理恢复日志和临时目录，执行前应保留数据备份。
 - **脱水复水保护与优雅降级（Stage 4）**：`rehydrate` 包裹在 `JournalOp::Rehydrate`（`Started` → `Prepared` → `Committed` → `Completed`）日志与 staging 原子交换中，崩溃后 `afs repair` 依据日志阶段和 DB 状态恢复原始目录或完成清理，不会留下半恢复目录。复水前若 `work/` 或 `outputs/` 内存在外部条目（忽略 `.DS_Store` 与 `.metadata_never_index`），拒绝覆盖并返回 `EXTERNAL_FILES_DETECTED`（退出码 3）。`WorkspaceDetail.health`（`WorkspaceHealth`）报告 `healthy` / `warning` / `degraded`：外部删除 `work/` 或工作区根目录、`labels_json`/`inherited_changes_json` 损坏时会降级返回全零 `TreeUsageSummary` 并给出明确 `warnings`（`afs status` 与 `/api/workspaces/{id}` 仍可正常返回），非托管实时改动通过 `external_writes_detected` 提示。
-- **诚实空间账本（Stage 4）**：`WorkspaceDetail.space_accounting` 拆分 `logical_bytes` / `allocated_bytes` / `private_bytes` / `cow_shared_bytes` / `reclaimable_on_dehydrate_bytes`。全局 `global_space_accounting()` 出现在 `afs status`（JSON 的 `space_accounting` 字段与人类可读输出）、`GET /api/status` 和 `INDEX.md`：跨工作区只累加 `sum_workspace_private_bytes`，`max_workspace_cow_shared_bytes` 和 `sum_workspace_allocated_non_additive_bytes` 不累加进物理占用估算；`estimated_physical_footprint_bytes = cas_allocated_bytes + env_bases_allocated_bytes + git_bases_allocated_bytes + deliveries_allocated_bytes + sum_workspace_private_bytes`。私有字节为 `0 B` 表示没有未共享增量，**不代表整套存储零磁盘占用**。`space_accounting` 另提供只读增量字段 `cas_saved_bytes`（`cas_logical_bytes - cas_allocated_bytes`）与 `cas_savings_pct`（`cas_saved_bytes / cas_logical_bytes * 100`）便于直接展示节省字节与百分比。
+- **空间账本**。`private_bytes` 是当前独占量，`cow_shared_bytes` 按逻辑大小与独占量估算。共享块、稀疏文件和压缩会影响精度。`unknown_private_workspaces` 非零时私有量汇总只包含已知数据。`snapshot_logical_reused_bytes` 统计非 Git 快照文件按相同引用避免的逻辑重复。`cas_saved_bytes` 是唯一对象逻辑大小减去分配量，最低为零。两者均不能直接当作物理节省。全局估算另计元数据库、WAL、远端镜像、交付包、备份、视图和临时目录等，`measured_at` 标记统计时间。`INDEX.md` 自动更新本区数据，按需查看全局账本。
+- **存档**。同一工作区内容和受检元数据相同时，共享已有文件和 Git 清单。每次保留独立 ID、消息、父版本和当时的仓库绑定。变更时仍会捕获完整清单。内容克隆、哈希和现场复核在写事务外执行。`write_lock_us` 记录取得写锁到提交的微秒数，`shared_manifest` 标明是否共享清单。
+- **构建缓存**。托管进程可以使用 `$AETHERFS_CACHE` 存放可重建数据。`afs run --ws <ID> --build-cache -- cargo check` 和三个 Agent 快捷命令支持把 Cargo 输出定向到 `tmp/build-cache/`。回滚、脱水或删除会清空这里的内容。同名 `target/` 和 Git 忽略的普通文件不会仅凭名称被排除。
 - 首版**不启用自动后台 GC 清理**，空间回收始终由人工显式执行 `afs gc --apply`。
 - `afs run` 期间仍可由宿主执行 checkpoint。回滚、脱水和复水须等待托管进程退出，否则返回 `WORKSPACE_BUSY`。归档前会试恢复并检查 Git 对象连通性。请先停止外部编辑器、编译器等未托管的写入进程。
 - **人工确认不可变交付回流（Stage 2）**：直接从可变工作区执行 `afs apply --ws <ID>`（不带 `--dry-run` 或 `--patch`）会被拒绝并返回 `DELIVERY_CONFIRM_REQUIRED`（退出码 3 / HTTP 409）。标准回流流程为：`afs delivery create` 冻结不可变快照与各仓候选提交（含 bundle 与已发布产物版本）→ `afs apply --delivery <id> --dry-run` 生成不可变执行计划 `plan_id` 并预检冲突 → 人工复核后 `afs apply --delivery <id> --confirm <plan_id>` 执行。执行仅创建目标仓库的新本地审阅分支（`refs/heads/<branch>`，条件 `update-ref` 要求旧值全零，绝不覆盖、合并或推送，也不触碰原工作树）或向目标目录原子硬链接新文件（绝不覆盖已有文件）。
@@ -49,6 +99,7 @@ AetherFS 是面向 macOS（APFS）的统一 Agent 工作区与存储底座：同
 
 `$AETHERFS_HOME`（默认 `$HOME/.aetherfs`，必须与源目录处于同一个 APFS 卷）：
 
+- `assets/<project_id>/<asset_id>/data` 存放只读项目素材。空间账本按库中分配量统计一次，APFS 与来源共享的块会影响实际新增占用。
 - `cas/`：只读 CAS blob；`env/`：lockfile 对应的依赖底座（`node_modules`、`.venv` 等）；`bases/git/`：git 基底缓存
 - `views/`：外部只读代码视图目录（`<ws_id>-code/` 由 `afs view code --ws` 生成；`<ws_id>-delivery-<delivery_id>-code/` 由 `afs view code --delivery` 生成，文件权限 `0444`）
 - `deliveries/<delivery_id>/repos/`：每次 `afs delivery create` 冻结的 Git bundle（可依赖快照中的基线对象）（候选提交 `candidate_commit` 对应 `HEAD`，仅包含有改动的仓库；未改动仓库不生成 bundle）
@@ -56,7 +107,7 @@ AetherFS 是面向 macOS（APFS）的统一 Agent 工作区与存储底座：同
 - `workspaces/<ws_id>/`：
   - `work/`：可写工作区目录（单 Git 仓库模式下带完整根 `.git`；多仓父目录模式下保留所有子仓库嵌套 `.git`，与原始目录相互独立）
   - `outputs/`：旧版可写交付物目录（`$AETHERFS_OUTPUTS`），向后兼容保留；新交付优先放在 `work/artifacts/`
-  - `tmp/`：沙箱内 `TMPDIR` / `TEMP` / `TMP`（不纳入快照）
+  - `tmp/`：沙箱内 `TMPDIR` / `TEMP` / `TMP` 及 zsh 的 `TMPPREFIX` 使用此目录，存档忽略。
   - `.agent-home/`：`--isolated-home` 时的沙箱 `HOME`
   - `.aetherfs/`：沙箱策略与审计文件（`sandbox.sb`），Agent 不可写
   - `INDEX.md`：自动刷新的交付物清单、Checkpoint 时间线、APFS 磁盘账本与 Apply 记录
@@ -79,7 +130,7 @@ AetherFS 是面向 macOS（APFS）的统一 Agent 工作区与存储底座：同
 
 - 根 Git 工作区（`--git` 或 `--from` 指向含根 `.git` 的仓库）不会自动 scaffold，保持 Git checkout 干净。
 - 传 `afs spawn --no-scaffold` 可显式关闭非根 Git 工作区的自动 scaffold。
-- **交付物解析与 `artifacts/` 统一**：`afs publish --ws <ID> <rel-path>` 优先解析 `work/artifacts/<rel-path>`，找不到时回退旧版 `<ws>/outputs/<rel-path>`；传入 `artifacts/<sub>` 也会自动归一化到 `work/artifacts/<sub>`。`afs apply --target <dir>` 只导出每个路径最近一次成功发布的 CAS 版本，修改或移除草稿不改变已发布内容。每次 `publish` 除了更新 `artifacts` 最新指针外，还会追加一条不可变 `artifact_versions` 记录（`version_id`、`version_num` 递增），这些历史版本的 CAS blob 均受 GC 引用保护，`afs gc --apply` 永远不会回收历史已发布版本。预览 API 在 `artifact-content` 请求中传入 `path=artifacts/report.md&published=true` 会自动归一化 `artifacts/`、`outputs/` 前缀读取最新已发布版本，省略 `published=true` 时读取实时草稿文件。旧版 `outputs/` 与 `$AETHERFS_OUTPUTS` 继续兼容，但新任务请一律写入 `$AETHERFS_ARTIFACTS`。
+- **交付物解析与 `artifacts/` 统一**：`afs publish --ws <ID> --title <TITLE> <rel-path>` 优先解析 `work/artifacts/<rel-path>`，找不到时回退旧版 `<ws>/outputs/<rel-path>`；传入 `artifacts/<sub>` 也会自动归一化到 `work/artifacts/<sub>`。`afs apply --target <dir>` 只导出每个路径最近一次成功发布的 CAS 版本，修改或移除草稿不改变已发布内容。每次 `publish` 除了更新 `artifacts` 最新指针外，还会追加一条不可变 `artifact_versions` 记录（`version_id`、`version_num` 递增），这些历史版本的 CAS blob 均受 GC 引用保护，`afs gc --apply` 永远不会回收历史已发布版本。预览 API 在 `artifact-content` 请求中传入 `path=artifacts/report.md&published=true` 会自动归一化 `artifacts/`、`outputs/` 前缀读取最新已发布版本，省略 `published=true` 时读取实时草稿文件。旧版 `outputs/` 与 `$AETHERFS_OUTPUTS` 继续兼容，但新任务请一律写入 `$AETHERFS_ARTIFACTS`。
 
 ### 统一工作区来源识别与多仓支持
 
@@ -108,7 +159,7 @@ Project 用于沉淀长期规范、仓库清单与常用默认工作区；单个
 - `afs project create <NAME> [--root <DIR>] [--description <TEXT>] [--no-default-ws]`：创建 `proj-<8hex>` 项目。若 `--root` 存在，自动发现其中嵌套 Git 仓库并校验 Git 自包含布局与同卷后登记到 `project_repos`；默认同时创建项目的常用默认工作区并写回 `default_ws_id`（`--no-default-ws` 可关闭）。
 - `afs project list` / `afs project show <PROJECT_ID>`：查看项目列表或单个项目的仓库与工作区详情。
 - `afs project delete <PROJECT_ID> [--delete-workspaces] [--force]`（别名 `afs project rm`）：默认仅删除项目分组并将下属工作区脱离为独立工作区；传 `--delete-workspaces` 时连同下属工作区副本一起删除（任一子工作区占用或未保存改动未加 `--force` 会在删除前整体拒绝，不留半删状态）。
-- `afs remove --ws <ID> [--force]`（别名 `afs rm`）：删除 AetherFS 内的隔离工作区副本、只读视图与关联元数据。默认（`--force` 未指定）下若工作区被占用返回 `WORKSPACE_BUSY`（退出码 3），若存在未提交文件、未冻结进 Delivery 的提交或未发布的交付物则返回 `WORKSPACE_HAS_UNSAVED_CHANGES`（退出码 3，附 `afs remove --ws <ID> --force` 建议）。**永远不会修改或删除 `origin_path`、`project.root_path` 或 `bases/` 缓存镜像。** 删除过程写入 `JournalOp::DeleteWorkspace` 日志（移动至 `quarantine/` → 事务删 DB → 清理目录），中断后 `afs repair` 可按阶段恢复目录或完成清理；对应 HTTP 接口为 `DELETE /api/workspaces/{id}?force=true|1` 与 `DELETE /api/projects/{id}?delete_workspaces=true|1&force=true|1`（冲突返回 HTTP `409`）。删除前可调用只读预检 `GET /api/workspaces/{id}/delete-preflight`（不存在返回 404，否则返回 200），返回 `can_delete_directly`、`requires_force`、`busy`、`blocked_reason`、`dirty_repos`、`unsaved_files`（最多 50 条）与 `unsaved_file_total`、`unfrozen_commits`、`unpublished_files`、`snapshot_count`、`delivery_count`、`will_delete_snapshots`、`will_delete_deliveries`、`source_untouched`（恒为 `true`）及 `running_session`，不产生任何删除副作用。
+- `afs remove --ws <ID> [--force]`（别名 `afs rm`）：删除 AetherFS 内的隔离工作区副本、只读视图与关联元数据。默认（`--force` 未指定）下若工作区被占用返回 `WORKSPACE_BUSY`（退出码 3），若存在未提交文件、未冻结进 Delivery 的提交、未发布的交付物、相对导入时新增或变更的普通文件，或者已脱水、无法验证基线，则返回 `WORKSPACE_HAS_UNSAVED_CHANGES`（退出码 3，提示先核对和独立导出。`--force` 也不能绕过占用保护）。**永远不会修改或删除 `origin_path`、`project.root_path` 或 `bases/` 缓存镜像。** 删除过程写入 `JournalOp::DeleteWorkspace` 日志（移动至 `quarantine/` → 事务删 DB → 清理目录），中断后 `afs repair` 可按阶段恢复目录或完成清理；对应 HTTP 接口为 `DELETE /api/workspaces/{id}?force=true|1` 与 `DELETE /api/projects/{id}?delete_workspaces=true|1&force=true|1`（冲突返回 HTTP `409`）。删除前可调用只读预检 `GET /api/workspaces/{id}/delete-preflight`（不存在返回 404，否则返回 200），返回 `can_delete_directly`、`requires_force`、`busy`、`blocked_reason`、`dirty_repos`、`unsaved_files`（最多 50 条）与 `unsaved_file_total`、`unfrozen_commits`、`unpublished_files`、`snapshot_count`、`delivery_count`、`will_delete_snapshots`、`will_delete_deliveries`、`source_untouched`（恒为 `true`）及 `running_session`，不产生任何删除副作用。
 - `afs project add-repo <PROJECT_ID> --rel <REL> --origin <PATH> [--ref <REV>]`：向项目显式登记一个仓库基线（`rel_path` 必须是安全的相对路径，`--ref` 默认 `HEAD`）。
 - `afs repo add --ws <ID> --rel <REL> --origin <PATH> [--ref <REV>] [--include-local]`：将后加入的仓库显式绑定到已有工作区 `work/<REL>`（不覆盖已有非空路径），默认干净提交基线，同时按该子仓 lockfile 自动挂载匹配的 `env_base`。
 - `afs project add-repo <PROJECT_ID> --url <URL> [--rel <REL>] [--ref <REV>]` 与 `afs repo add --ws <ID> --url <URL> [--rel <REL>] [--ref <REV>]`：通过 Git URL 绑定仓库（也支持直接把 URL 传给 `--origin` 或省略 `--rel` 自动推导为 `repos/<repo-name>`）；内部复用缓存镜像与干净 `git_base`，`--url` 模式不支持 `--include-local`。
@@ -122,6 +173,18 @@ Project 用于沉淀长期规范、仓库清单与常用默认工作区；单个
 - `afs checkpoint` / `afs rollback` / `afs fork` / `afs diff` 对整个工作区统一生效；脱水/再水合（`dehydrate` / `rehydrate`）也能恢复嵌套 `.git`。
 ### 不可变交付与安全回流（Delivery & Two-Phase Apply）
 
+在工作台「交付」页选中版本，或在「概览」查看最近交付。历史存档旁的状态可直接打开对应版本。
+
+| 工作台状态 | 已完成的动作 | 下一步 |
+|---|---|---|
+| 已定稿 | 已锁定版本并保存存档。 | 要送往目标时，选择「预检交付」。 |
+| 已预检 | 预检通过并记录了计划，尚未写入目标。 | 核对目标后确认。重新打开时会填回上次的目标，需重新预检。 |
+| 已交付 | 已在源仓库创建本地审阅分支，或把已发布文件导出到指定目录。 | 查看实际分支、目录和时间。后续预检不会抹掉已成功的交付。 |
+
+Git 交付按仓库显示真实路径、审阅分支及定稿提交。只有定稿提交出现在源仓库本地 `main` 的提交历史中，才显示「已合入 main」。不依赖工作区当前分支，审阅分支后续移动或删除时仍核对原提交。压缩合并、变基或拣选可能改写提交，内容相同也可能显示「未合入 main」。没有本地 `main` 或证据不足时单独提示。目录导出不涉及合并。交付详情提供刷新按钮，从其他应用返回时也会复核可见版本。检查只读，不访问远端。
+
+接口保留 `delivery.status` 原有语义。版本列表的每个条目和详情的 `delivery` 增加 `progress`，其中 `stage` 为 `frozen`、`planned` 或 `applied`。`primary` 给出主要目标，`latest_attempt` 给出最近尚未成功的操作。详情中的 Git 计划带有 `git_targets`，逐仓显示 `main_status` 和 `branch_status`。列表不读取完整文件清单，不启动 Git。
+
 Stage 2 起，回流以固定 `base_commit` 为唯一基线，并以「冻结一次、预演计划、确认执行」替代直接回流可变工作区：
 
 - **固定 `base_commit` 基线一致性**：实时代码视图（`code_view_tree` / `code_view_file`）与 `afs diff --ws <id>`（未指定 `--from` 时）统一按 `workspace_repos.base_commit`（旧版单 Git 工作区回退 `ws.base_commit`）比较：既包含子仓内已提交的改动，也包含未提交的实时修改和未跟踪文件；单文件 diff hunk 对比 `base_commit` 而非 `HEAD`。`afs diff --from <snap_id>` 仍按指定快照对比。
@@ -129,6 +192,7 @@ Stage 2 起，回流以固定 `base_commit` 为唯一基线，并以「冻结一
 - **冻结不可变交付**：
   - `afs delivery create --ws <ID> --title <TITLE> [--summary <S>] [--evidence <E>]... [--commit-message <MSG>] [--branch <B>]` 固定已发布产物清单并创建检查点，在临时目录中还原这份检查点。候选提交、仓库发现与 bundle 生成都只读取还原副本。工作区后续保存的内容必须再次封版才会进入交付。
     - 文件路径按 Git NUL 分隔格式读取，保留中文、空格、换行。重命名以删除旧路径和新增新路径表示。
+    - 根 Git 项目导入时没有 `artifacts/` 的情况下，后来新增且未跟踪的产物默认从自动候选提交中排除。已跟踪、已暂存和项目原有目录遵循项目 Git 策略。目录导出只采用冻结时的已发布版本。两种出口可能不同，预演会显示各自的内容。
     - 已提交的历史保留在候选中。未提交的更改在还原副本中提交，未改动的仓库无需额外 bundle。
     - 同时冻结每个已发布路径的最新 `ArtifactVersionRecord` 与证据（`evidence_json`），事务写入 SQLite 并刷新 `INDEX.md`。
   - `afs delivery list [--ws <ID>]` / `afs delivery show <DELIVERY_ID>`：查询交付列表或详情（含冻结 repos、artifacts 与历史 plans）。
@@ -139,7 +203,7 @@ Stage 2 起，回流以固定 `base_commit` 为唯一基线，并以「冻结一
     - 目录模式只使用交付冻结的产物。相对路径立即转换为绝对路径，同时记录已存在的最近父目录身份。更换终端目录不改变写入位置。旧计划缺少目标身份时，请重新预演。
   - `afs apply --delivery <DELIVERY_ID> --confirm <PLAN_ID>`：
     - 校验计划属于该交付；若已 `applied` 立即返回 `already_applied: true`（幂等重试，零重复副作用）；非 `planned` 状态返回 `PLAN_NOT_EXECUTABLE`。
-    - 获取排他维护锁后，写入前**重新复核全部目标状态**：任何目标分支已存在、bundle 丢失或目标文件已存在，立即标记计划 `failed` 并返回 `TARGET_STATE_CHANGED`（零写入）。
+    - 按固定顺序锁定计划和目标 Git 对象库或目录，冲突时返回 `APPLY_BUSY`。其他工作区可继续运行。写入前**重新复核全部目标状态**：任何目标分支已存在、bundle 丢失或目标文件已存在，立即标记计划 `failed` 并返回 `TARGET_STATE_CHANGED`（零写入）。
     - 在首次更新审阅分支或硬链接目标文件前写入操作意图。Git 记录计划对应的 reflog，文件记录设备号、inode、创建时间和内容哈希。
     - `Started` 和 `Prepared` 中断时，只撤销能证明仍属于本次操作的分支和文件。人工改写、替换或缺少身份证据的文件保留，并在修复报告中列出。执行出错时保留未完成日志，排除故障后再运行 `afs repair`。
     - `Committed` 或数据库中已应用的计划只补齐记账。计划、交付状态和事件在同一 SQLite 事务中写入，重复修复不删除成果，不重复记账。
@@ -153,7 +217,7 @@ HTTP API 对应端点：`GET/POST /api/workspaces/{id}/deliveries`、`GET /api/d
 
 - **会话生命周期与凭据**：`ManagedHostSession::start(home, ws_id, profile)` 在 `<ws>/tmp/aetherfs-host-<8hex>.sock` 创建 Unix socket（权限 `0600`，路径超过 macOS `sun_path` 104 字节上限时通过 `/tmp` 短路径符号链接目录指向同一 socket inode），生成 32 字节（64 位 hex）随机 token，并原子写入 `<ws>/.aetherfs/session.json`（含 `session_id`、`ws_id`、`pid`、`profile`、`started_at`）。向子进程注入 `AETHERFS_HOST_SOCK`、`AETHERFS_HOST_TOKEN`、`AETHERFS_MANAGED=1`。子进程退出后 RAII `Drop`/`close()` 在毫秒级关闭监听、删除 socket 与 `session.json`（校验 `session_id` 归属，不误删其他并发会话标记）；旧 socket 连接与 token 立即失效。
 - **双层鉴权与隔离**：每次连接校验 `getpeereid` 对端 UID 与宿主一致，再做 token 常量时间比较（失败返回 `UNAUTHORIZED`，退出码 3，`category = "policy"`），并拒绝与当前会话 `ws_id` 不一致的请求（`CROSS_WORKSPACE_FORBIDDEN`，退出码 3）。请求上限 1 MiB、读取超时 5 秒。
-- **白名单与沙箱内透明路由**：托管 socket 只放行 `context`、`status`、`checkpoint`、`publish`、`diff`、`delivery_create`（每次请求在宿主侧新建 `WorkspaceManager::open`）。沙箱内运行 `afs context [--ws <ID>]`（可省略 `--ws`，由会话固定 `ws_id`）、`afs status`、`afs checkpoint`、`afs publish`、`afs diff`、`afs delivery create` 时，CLI 在打开本地 `meta.db` **之前**自动通过 socket 代理到宿主执行。`afs apply`、`gc`、`repair`、`rollback`、`dehydrate`、`rehydrate`、`spawn`、`fork`、`run`、`project`（含 `project delete`）、`remove`（`rm`）等其余操作在托管沙箱内一律拒绝，返回退出码 `3` 与 `FORBIDDEN_OPERATION`。即便绕过环境变量，Seatbelt 依然物理禁止子进程直接写 `meta.db` 和 `cas/`（`EPERM`）。
+- **白名单与沙箱内透明路由**：托管 socket 只放行 `whereami`、`context`、`status`、`checkpoint`、`publish`、`diff`、`delivery_create`（每次请求在宿主侧新建 `WorkspaceManager::open`）。沙箱内运行 `afs context [--ws <ID>]`（可省略 `--ws`，由会话固定 `ws_id`）、`afs status`、`afs checkpoint`、`afs publish`、`afs diff`、`afs delivery create` 时，CLI 在打开本地 `meta.db` **之前**自动通过 socket 代理到宿主执行。`afs apply`、`gc`、`repair`、`rollback`、`dehydrate`、`rehydrate`、`spawn`、`fork`、`run`、`project`（含 `project delete`）、`remove`（`rm`）等其余操作在托管沙箱内一律拒绝，返回退出码 `3` 与 `FORBIDDEN_OPERATION`。即便绕过环境变量，Seatbelt 依然物理禁止子进程直接写 `meta.db` 和 `cas/`（`EPERM`）。
 - **结构化上下文**：`afs context [--ws <ID>] --json` 返回 `WorkspaceContext`（`ws_id`、`name`、`state`、`managed`、`session_id`、`project`、`goal`/`progress`/`next_steps`/`status_md`（解析 `work/STATUS.md` 的中英文 `## 当前目标`/`## Goal`、`## 进度`/`## Progress`、`## 阻塞与下一步`/`## Next Steps` 小节）、`baselines`、`git_repos`、`inherited_changes`、`latest_checkpoint`、`latest_delivery`、`published_artifacts`）。`read_live_session` 通过 `kill(pid, 0)`（`EPERM` 视为存活）剔除死进程遗留的假标记。`afs run` 持工作区 SH 锁期间，宿主 `checkpoint` 可并发执行，而 `rollback`/`dehydrate`/`rehydrate` 被拒绝为 `WORKSPACE_BUSY`。
 - **View API**：`GET /api/workspaces`（`WorkspaceSummary`）与 `GET /api/workspaces/{id}` 新增 `managed` 与 `active_session` 字段；新增 `GET /api/workspaces/{id}/context` 直接返回 `WorkspaceContext`，供工作台「当前任务」页和「托管运行中 / 未托管」徽标使用。
 
@@ -191,21 +255,18 @@ AetherFS 提供统一逻辑代码树的只读查看方式（实时树对比固�
   - `afs auth set-password [--username <NAME>] [--password <PW>]`：设置或修改账号密码（`--username` 缺省沿用当前用户名或 `admin`；`--password` 缺省在终端无回显交互输入）。会注销所有已登录会话，重启 `afs ui` 或打开网页用新密码登录一次即可。
   - `afs auth reset`：删除 `<home>/ui_auth.json`（清除账号与全部会话）。若 `afs ui` 正在运行需重启 `afs ui` 使内存状态刷新（或直接重新打开页面），随后在登录页重新设置新密码。
 
-- **左侧导航树**：上方为「新建项目」「新建工作区」，中部按「项目 → 任务工作区」展示树（标注 `常用` 默认工作区、仓库数、项目内快捷 `+ 任务` 入口），下方单列「独立工作区」；默认进入首个项目的 `default_ws_id` 常用工作区。
-- **五个页签（顺序固定）**：
-  1. `当前任务`：展示任务简报（解析 `STATUS.md` 的目标 / 进度 / 下一步）、托管状态徽标（`托管运行中` vs `未托管`）与活动会话、继承本地改动提示（`--include-local`）、各仓库相对固定 `base_commit` 的实时状态卡（`已提交` / `仅改文件未提交` / `干净未动`）、快捷操作（新建检查点、冻结交付、打开代码视图、`afs run` 托管命令复制）、最新检查点与最新冻结交付。
-  2. `交付成果`：**严格分离「冻结交付版本（不可变）」与「实时草稿（work/artifacts/）」**。冻结区列出每次 Delivery 的快照、各仓 `candidate_commit` 与领先提交数、冻结产物版本与验证证据；产物预览默认读取发布版本，也可切换 `published=false` 对比实时草稿。两阶段回流弹窗先执行 `--dry-run` 预览（展示各仓目标分支、跳过未改动仓的原因或冲突列表），只有零冲突且人工点击确认后才携带 `plan_id` 执行 `--confirm`，绝不直接回流可变工作区。
-  3. `代码视图`：可切换数据源为「实时工作区」或任一「冻结交付」（对应 `/api/workspaces/{id}/code-view/*` 与 `/api/deliveries/{id}/code-view/*`），支持仅看改动、文件树浏览、Git diff hunk 高亮，以及「与实时草稿对比」；「投影只读代码目录」调用 `afs view code --ws` 或 `--delivery` 在 `<home>/views/` 物化 `0444` 只读目录供 Finder / 外部编辑器查看。
-  4. `历史版本`：展示 Checkpoint 时间线（区分 `完整快照 complete` 与 `旧版文件快照 legacy`）、每个已发布产物的历史版本列表（`artifact_versions` 按 `version_num` 递增，可查看任意历史版本内容）与回流审计记录（`apply_events`）。
-  5. `设置`：诚实空间账本（拆分 CAS、env/git 底座、冻结交付与各工作区私有增量，不重复累加 COW 共享块）、仓库基线绑定（工作区 `repo add` 与项目 `project add-repo`，支持目录选择器）与底部「删除工作区」入口。侧栏工作区行与项目行在鼠标悬停或键盘聚焦时也会浮现轻量删除图标，弹出内联确认弹窗（不使用 `window.confirm`）：先以安全模式尝试删除，遇到 `WORKSPACE_HAS_UNSAVED_CHANGES` 时展示具体未保存明细并提供「仍然彻底删除」二次确认，遇到 `WORKSPACE_BUSY` 时提示有 Agent 正在运行。
+- 侧栏按项目和独立工作区分组。工作区 ID、托管状态、最近记录时间分别显示。`⌘K` 聚焦搜索，数字键切换页签。
+- 七个页签依次为概览、代码、文档、素材、交付、历史、设置。概览默认看相对基线的文件变更，可切到定稿版本。共用来源与提交的任务可展开同路径的各自差异。重叠仅是审阅线索，合并仍需验证。
+- 检查器区分当前草稿、定稿目标、验证记录和存档。窄屏可从标题右侧展开。代码、文档和素材页支持拖动分隔线，聚焦分隔线后可用左右方向键，双击恢复默认宽度。主题首次跟随系统，支持手动选择和减弱动效。
+- `GET /api/activity` 读取工作区记录、固定路径时间和会话，不遍历目录。空闲时每 15 秒查询。外部编辑器修改深层文件不会总是改变这些时间，验收前用刷新按钮重读。`GET /api/status` 保留完整接口。`GET /api/workspaces/{id}/overlaps` 仅比较同一项目或独立工作区中同来源同基线的路径。
+- `operation_origins` 按检查点、发布版本、交付 ID 标记操作的发起方。`null` 表示宿主操作，缺少键表示历史来源未知。发起会话不能证明每一行改动的作者。
 - **空态与异常态**：无项目 / 无工作区时提供内联创建工作区面板与引导按钮；脱水工作区禁用写入类操作并提示先复水；回流分支冲突、令牌失效（401）、工作区占用（409 `WORKSPACE_BUSY`）与策略拒绝均展示结构化错误码、`recovery` 建议与 `next_command`。
 
 ### 版本化数据库迁移与独立试用 / 回退
 
-- **Schema 版本与自动备份**：SQLite `meta.db` 通过 `PRAGMA user_version` 管理版本（当前 `CURRENT_SCHEMA_VERSION = 3`）。当打开非空旧库（`user_version < 3`）时，`MetaDb::open` 会在执行迁移前自动用 SQLite `VACUUM INTO` 将一致性快照备份到 `<home>/backups/meta-v<旧版本>-<UTC时间戳>-<PID>.db`，随后在单个 `BEGIN IMMEDIATE` 事务内补建新表 / 新列（`projects`、`project_repos`、`workspace_repos`、`artifact_versions`、`deliveries`、`delivery_repos`、`delivery_artifacts`、`apply_plans`、`workspace_scratch`、`snapshot_scratch`、`rollback_commits` 等）并写入 `schema_migrations`。同一 `<home>` 只能由同一版本的 `afs` CLI 与 `afs ui` 使用（旧版 GC 不识别新的 Git bundle / `snapshot_git` 引用）。发现高于当前版本的库将拒绝打开。旧快照未记录目录归属且当前存在用户的 `scratch` 时，会拒绝覆盖并提示在派生工作区中检查。
-- **独立试用（不影响已安装版本）**：设置独立的 `AETHERFS_HOME`（例如试用包内的 `trial-home/`）和独立端口（例如 `4742`）运行试用版 `afs ui`，不替换 `~/.local/bin/afs`、不读写真实 `~/.aetherfs`、不占用默认 `4739` 端口。试用源仓库使用模拟三仓目录（A 已提交、B 仅改文件、C 未动），可在界面中完整体验 A+B 预览、跳过 C、冻结交付与实时草稿分离、代码视图投影和两阶段确认回流。
-- **正式迁移（人工操作）**：先停止旧版 `afs ui` 与正在运行的托管任务，手工备份整个 `~/.aetherfs`（至少 `~/.aetherfs/meta.db`）到安全位置，再用新版二进制替换 `~/.local/bin/afs`。首次执行任意 v2 命令时会自动在 `~/.aetherfs/backups/` 生成 `meta-v0-*.db` 或 `meta-v1-*.db` 并迁移至 v2 schema；已有工作区目录原地保留、不搬迁，后加入的仓库通过 `afs repo add` 或项目 `add-repo` 显式绑定。
-- **回退**：若需退回 v1，先停止 v2 的 `afs ui` 与所有 v2 CLI 进程，恢复旧版二进制，并将 `~/.aetherfs/backups/meta-v<旧版本>-<时间戳>.db` 复制回 `~/.aetherfs/meta.db`（同时清理残留的 `meta.db-wal` / `meta.db-shm`）。注意：迁移后新建的 v2 Delivery / Project 等 v2 专属记录只存在于新库中，回退数据库前应先用 v2 导出需要保留的 patch 或分支。独立试用目录则可直接停止试用 UI 后整体删除，原环境零影响。
+- 当前 `CURRENT_SCHEMA_VERSION = 5`。打开非空旧库前会用 `VACUUM INTO` 将元数据一致性副本保存至 `backups/`。旧库没有导入清单时删除检查会保守拒绝。旧快照只能按原有 Git 清单和当时已登记的仓库尽量恢复成员，无法补齐缺失的历史信息。
+- 迁移前停止同一数据目录的所有进程，将整个目录离线备份，另存原程序。需要回退时保留新版产生的工作，将完整旧副本恢复到原路径。只还原数据库可能使文件和记录不一致。详见 [升级演练](RELEASE.md)。
+- 旧依赖底座没有内容签名。先用可信的独立依赖树执行相同参数的 `afs env build`，与旧底座逐项匹配后才会登记摘要。内容不一致或缺少可信副本时保留旧数据并使用原版恢复，不要在唯一副本上试验。
 
 ### lockfile 依赖底座（`env`）
 
@@ -234,9 +295,18 @@ cargo build --release -p aetherfs-cli
    afs claude beta -- --help  # `--` 之后的参数原样传给 agent
    ```
    三者复用 `afs run` 的 Seatbelt 沙箱与托管会话（支持 `--isolated-home`、`--allow-write`），自动解析 PATH、桌面应用内置路径、`~/.local/bin`、Homebrew 及 nvm 下的可执行文件（Antigravity 查找 `agy`），并自动关闭嵌套沙箱避免 `sandbox-exec` 嵌套失败（exit 71），在托管沙箱内禁止嵌套调用。
+   **DeepSeek Harness 桌面端**（macOS）
+
+   在「启动 Agent」选择「DeepSeek Harness」，点击「复制目录并打开 DeepSeek Harness」。在应用内点「添加工作区」，按 ⇧⌘G，粘贴并确认。已有工作区可直接选中。开始前核对路径末尾的 `workspaces/<ws_id>/work`。如果浏览器没有复制权限，可以手动复制面板中的工作目录。
+
+   也可以在宿主机执行 `afs dsh --ws "$WS"` 或 `afs dsh "工作区名称"`。命令会打开应用并打印真实目录，剪贴板保持不变。别名为 `afs deepseek` 和 `afs deepseek-harness`。省略工作区参数时沿用其他快捷命令的选择规则。已有 AFS 托管写者时会拒绝启动。
+
+   [DeepSeek Harness 桌面端](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md)的 `dsh://open` 负责唤起窗口。本机验证版本为 `0.3.0-rc.5`。应用可能恢复上次会话，需要在应用内选择目录。AFS 不向它发送任务，不接管桌面会话，也不提供托管终端的写入限制。
+
 3. **Web UI 多 Agent 统一启动器**：
-   - `GET /api/agents`：探测本机已安装的 Codex、Claude Code、Antigravity，返回各 Agent 的桌面应用安装状态（`desktop_app_installed`、`desktop_version`）、`supports_cwd_deeplink` / `supports_resume_deeplink` 能力标记，以及 `cli_binaries`（含 `version`、`origin` 区分 `desktop_bundled`（桌面应用内置 CLI）与 `standalone_cli`（独立安装 CLI）、`source_app`）。
-   - `POST /api/workspaces/{id}/launch-agent`：支持多模式启动与历史会话接续。body 字段：`agent`（`codex` | `claude` | `antigravity`/`agy`，默认 `codex`）、`mode`（`sandbox_cli`（默认）| `desktop`）、`session_action`（`new`（默认）| `resume`）、`session_id`（`resume` 时必填，严格校验字符白名单；Codex 桌面端要求 UUID 格式）、`binary_path`（仅限已探测验证的 `cli_binaries` 内路径）、`isolated_home`、`allow_write`。
+   - `GET /api/agents`：探测本机已安装的 Codex、Claude Code、Antigravity 和 DeepSeek Harness，返回各 Agent 的桌面应用安装状态（`desktop_app_installed`、`desktop_version`）、`supports_cwd_deeplink` / `supports_resume_deeplink` 能力标记，以及 `cli_binaries`（含 `version`、`origin` 区分 `desktop_bundled`（桌面应用内置 CLI）与 `standalone_cli`（独立安装 CLI）、`source_app`）。
+   - `POST /api/workspaces/{id}/launch-agent`：支持多模式启动与历史会话接续。body 字段：`agent`（`codex` | `claude` | `antigravity`/`agy` | `deepseek`/`dsh`，默认 `codex`）、`mode`（`sandbox_cli` | `desktop`，DeepSeek Harness 默认使用 `desktop`，其余默认使用 `sandbox_cli`）、`session_action`（`new`（默认）| `resume`）、`session_id`（`resume` 时必填，严格校验字符白名单；Codex 桌面端要求 UUID 格式）、`binary_path`（仅限已探测验证的 `cli_binaries` 内路径）、`isolated_home`、`allow_write`。
+     - `{"agent":"deepseek","mode":"desktop"}` 只请求唤起桌面窗口。响应包括 `work_dir`、`deeplink`、`cwd_deeplink_supported: false` 和 `hint`。桌面端不接受 CLI 参数、终端模式或指定历史会话，分别返回 `DESKTOP_ONLY` 或 `DESKTOP_RESUME_UNSUPPORTED`。
      - `desktop` 模式通过 `/usr/bin/open -b <bundle_id>` 调起桌面应用深链：Codex 新会话 `codex://threads/new?path=<work_dir>&mode=codex`、接续 `codex://threads/<session_id>`；Claude Code 新会话 `claude://code/new?folder=<work_dir>`（不支持桌面深链接续，传 `resume` 返回 `DESKTOP_RESUME_UNSUPPORTED`）；Antigravity 不支持按路径直达深链，调起应用后返回 `hint` 提示手动打开工作区目录或快捷方式。
      - `sandbox_cli` 模式在 macOS Terminal 新窗口中通过 `osascript` 的 `on run argv` 原样参数（避免 AppleScript 注入）运行 `<afs> --home <home> run --ws <id> --profile <agent> [--isolated-home] [--allow-write <path>]... -- <已验证的CLI路径>`（Codex 追加 `-s danger-full-access`、Claude 追加 `--settings {"sandbox":{"enabled":false}}` 以禁用内层沙箱），按 Agent 原生参数支持会话接续（Codex `resume <id>`、Claude `--resume <id>`、Antigravity `-r <id>`）；返回 JSON 含 `command`、`short_command`（如 `afs antigravity '<name>'`）与 `binary_origin` 等。工作区摘要/详情同时返回 `shortcut_path`，可直接用于 `/api/open`。
    - `GET /api/workspaces/{id}/sessions`：按工作区 `work/` 目录（含候选 cwd 映射）只读扫描并合并 Codex、Claude Code 与 Antigravity 的历史会话，返回 `{ ws_id, work_dir, sessions }`，每条含 `agent`、`session_id`、`title`、`updated_at_ms`、`resumable_desktop`、`resumable_cli`。
@@ -348,16 +418,38 @@ afs ui --port 4739
    - 沙箱内子进程对 `<ws>/tmp/` 下的托管 socket 只有 6 个白名单操作权限，无法通过 socket 触发回流、GC、删除、脱水或执行任意宿主命令；token 仅存在于当前 `afs run` 子进程环境变量中，退出即销毁。
    - 非托管方式直接打开工作区目录的桌面 Agent 不具备 `AETHERFS_HOST_SOCK`/`AETHERFS_HOST_TOKEN`，`managed` 显示为 `false`。
 
-## Agent 集成（Codex / Claude Skill）
+## Agent 集成
 
-仓库内置开箱即用的 Agent Skill：[`skills/aetherfs/SKILL.md`](skills/aetherfs/SKILL.md)，包含 `afs` 全量 CLI 参数、`--json` 机器契约、退出码（`0` 成功、`1` 运行错误、`2` 用法错误、`3` 策略拒绝）以及 `code` / `recovery` / `next_command` 自愈指引，可直接放入 `codex` / `claude` 的 skills 目录使用。
+[AFS Skill](skills/aetherfs/SKILL.md) 供 Codex、Claude Code、DeepSeek Harness、Antigravity 等能调用本机命令的助手使用。安装时保留整个 `skills/aetherfs/` 目录，入口按任务引用 `references/` 下的说明。无需常驻 MCP 服务。
+
+通过 Magpie 部署时，给指定的助手分发整个 `skills/aetherfs/`，并把 [启动核对规则](skills/afs-workspace-instructions.md) 作为单独的指令集投递给相同目标。保持其他助手的选择不变。更新后重新打开会话，使用同一条 `whereami` 命令复验。
+
+### 核对当前工作区
+
+```sh
+afs whereami --json --json-errors
+afs whereami --expect "$WS" --json --json-errors
+afs context --ws "$WS" --json
+```
+
+`WS` 是任务交接或用户明确指定的完整工作区编号。首次进入、续聊和切换任务时先核对。以当前探测结果直接充当预期编号无法发现错区。
+
+- 命令解析当前物理路径，只识别已登记且活动的 `work/` 目录及其子目录。支持快捷链接、嵌套仓库、`--home` 和 `AETHERFS_HOME`。普通目录返回 `inside: false`，不会创建 AFS 数据目录，也不会猜测唯一的工作区。
+- 在工作区内返回 `inside`、`ws_id`、`name`、`project_id`、`project_name`、`work_dir`、`cwd`、`relative_path`、`head_snapshot_id`、`managed`、`managed_writer_active`。不遍历仓库、素材或文件内容。
+- `--expect`（别名 `--ws`）仅用于断言。编号、目录或托管身份冲突时以退出码 3 返回 `WORKSPACE_MISMATCH`。停止写入，重新打开目标工作区并复核。探测只检查调用时的目录，不会改变桌面应用的目录或限制后续写入。
+- `managed` 表示本次调用通过已认证的托管会话。`managed_writer_active` 为真且 `managed` 为假时，已有其他托管写者。工作区的命名与会话标题可以相同，仍需核对实际编号。
 
 ## 开发与验证
 
 ```sh
 cargo check --workspace
-cargo test -p aetherfs-sandbox
+cargo test --workspace --release --locked --no-fail-fast
+node tools/verify-rc.mjs target/release/afs
+node tools/verify-ui.cjs target/release/afs
+python3 tools/verify-scale.py target/release/afs
 ```
+
+浏览器验收需要可由 Node.js 加载的 Playwright 和本机 Chromium。规模测试使用 10,000 个小文件、10 个工作区、跨区并发存档和 100,000 个合成依赖文件。可用 `--scenario repeat`、`parallel`、`deps` 分别运行。
 
 ## License 与致谢
 

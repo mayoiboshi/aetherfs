@@ -15,15 +15,20 @@ impl AetherHome {
     /// Opens (creating if needed) the default home:
     /// `$AETHERFS_HOME` if non-empty, otherwise `$HOME/.aetherfs`.
     pub fn open_default() -> Result<Self, CasError> {
+        Self::open(Self::default_path()?)
+    }
+
+    /// Resolve the configured path without initializing an AetherFS home.
+    pub fn default_path() -> Result<PathBuf, CasError> {
         if let Some(env_home) = std::env::var_os("AETHERFS_HOME") {
             if !env_home.is_empty() {
-                return Self::open(PathBuf::from(env_home));
+                return Ok(PathBuf::from(env_home));
             }
         }
         let home = std::env::var_os("HOME").ok_or_else(|| {
             CasError::InvalidInput("neither AETHERFS_HOME nor HOME environment variable is set".into())
         })?;
-        Self::open(PathBuf::from(home).join(".aetherfs"))
+        Ok(PathBuf::from(home).join(".aetherfs"))
     }
 
     /// Creates the directory skeleton under `root` and verifies `root` resides on APFS.
@@ -50,6 +55,7 @@ impl AetherHome {
         for sub in [
             "",
             "cas",
+            "assets",
             "env",
             "bases/git",
             "workspaces",
@@ -68,8 +74,13 @@ impl AetherHome {
             fs::create_dir_all(&dir).map_err(|e| CasError::io(&dir, e))?;
         }
 
-        write_metadata_never_index(&check_target).map_err(CasError::from)?;
-        Ok(Self { root: check_target })
+        if !check_target.join(".metadata_never_index").symlink_metadata().is_ok_and(|m| m.is_file()) {
+            write_metadata_never_index(&check_target).map_err(CasError::from)?;
+        }
+        // Resolve the configured home once, after creation. All generated paths
+        // must use the same canonical prefix as the UI's strict open allowlist.
+        let root = fs::canonicalize(&check_target).map_err(|e| CasError::io(&check_target, e))?;
+        Ok(Self { root })
     }
 
     pub fn maintenance_guard(&self, exclusive: bool) -> Result<aetherfs_apfs::OperationLock, CasError> {
@@ -79,6 +90,10 @@ impl AetherHome {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub fn assets_dir(&self) -> PathBuf {
+        self.root.join("assets")
     }
 
     pub fn cas_dir(&self) -> PathBuf {

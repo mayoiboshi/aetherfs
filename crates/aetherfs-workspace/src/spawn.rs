@@ -133,6 +133,8 @@ impl WorkspaceManager {
             let mut git_base_key: Option<String> = None;
             let mut inherited_env_id: Option<String> = None;
             let mut snapshot_lineage: Option<String> = None;
+            let mut inherited_local = false;
+            let _source_lease;
             let mut default_basename: Option<String> = None;
             let mut inherited_name: Option<String> = None;
             let mut project_id = req.project_id.clone();
@@ -507,7 +509,11 @@ impl WorkspaceManager {
                     let snap = self.store.db().get_snapshot(snap_id)?.ok_or_else(|| {
                         WorkspaceError::NotFound(format!("snapshot `{snap_id}` not found"))
                     })?;
-                    let src_ws = self.get_workspace(&snap.ws_id)?;
+                    _source_lease = self.workspace_guard(&snap.ws_id, false)?;
+                    let mut src_ws = self.get_workspace(&snap.ws_id)?;
+                    let repos = self.store.db().restore_binding(&mut src_ws, snap_id)?;
+                    inherited_local = src_ws.include_local;
+                    inherited_changes = serde_json::from_str(&src_ws.inherited_changes_json)?;
                     mode = src_ws.mode.clone();
                     origin_path = src_ws.origin_path.clone();
                     origin_git_dir = src_ws.origin_git_dir.clone();
@@ -521,6 +527,7 @@ impl WorkspaceManager {
                     if project_id.is_none() {
                         project_id = src_ws.project_id.clone();
                     }
+                    self.check_asset_destination(snap_id, project_id.as_deref())?;
 
                     fs::create_dir_all(&paths.work)?;
                     self.materialize_snapshot_entries(snap_id, &paths.work, &paths.outputs)?;
@@ -529,7 +536,7 @@ impl WorkspaceManager {
                         switch_branch_ref_no_worktree(&paths.work, &branch)?;
                         current_branch = Some(branch);
                     }
-                    for mut wr in self.store.db().list_workspace_repos(&src_ws.ws_id)? {
+                    for mut wr in repos {
                         wr.ws_id = ws_id.clone();
                         wr.created_at = now_rfc3339();
                         wr.updated_at = wr.created_at.clone();
@@ -538,7 +545,7 @@ impl WorkspaceManager {
                 }
             }
 
-            let include_local = req.include_local
+            let include_local = req.include_local || inherited_local
                 || matches!(&req.source, SpawnSource::Snapshot { .. })
                     && workspace_repos.iter().any(|r| r.inherited_local);
 
@@ -612,6 +619,10 @@ impl WorkspaceManager {
             for wr in &workspace_repos {
                 self.store.db().insert_workspace_repo(wr)?;
             }
+
+            let baseline_ws = snapshot_lineage.as_deref()
+                .map(|id| self.store.db().get_snapshot(id)).transpose()?.flatten();
+            self.record_import(&ws_id, baseline_ws.as_ref().map(|s| s.ws_id.as_str()))?;
 
             if let Some(src_snap_id) = snapshot_lineage {
                 self.insert_snapshot_copy(

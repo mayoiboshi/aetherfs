@@ -897,10 +897,11 @@ fn v1_database_migrates_to_v3_with_automatic_backup_and_crud() {
     }
 
     assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-    assert_eq!(db.schema_version().unwrap(), 3);
     let migrations = db.list_schema_migrations().unwrap();
     assert!(migrations.iter().any(|m| m.version == 2));
     assert!(migrations.iter().any(|m| m.version == 3));
+    assert!(migrations.iter().any(|m| m.version == 4));
+    assert!(migrations.iter().any(|m| m.version == 5));
 
     // Existing v1 rows preserved with clean defaults for new columns.
     let legacy_ws = db.get_workspace("ws-legacy1").unwrap().unwrap();
@@ -1082,7 +1083,7 @@ fn v1_database_migrates_to_v3_with_automatic_backup_and_crud() {
     drop(db);
     // Reopening must not migrate or back up a second time.
     let db_again = MetaDb::open(&db_path).unwrap();
-    assert_eq!(db_again.schema_version().unwrap(), 3);
+    assert_eq!(db_again.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
     assert_eq!(fs::read_dir(backups_dir).unwrap().count(), 1);
 }
 
@@ -1102,7 +1103,7 @@ fn v2_upgrade_preserves_rows_and_never_assumes_scratch_ownership() {
     ).unwrap();
     drop(db);
     let db = MetaDb::open(&path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 3);
+    assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
     assert_eq!(db.get_workspace(&ws.ws_id).unwrap().unwrap().name, ws.name);
     assert!(db.scratch_identity(&ws.ws_id).unwrap().is_none());
     let paths = fs::read_dir(home.backups_dir()).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
@@ -1494,4 +1495,66 @@ fn delivery_apply_conditional_compensation_and_corrupt_journal_surfaced() {
 
     assert!(dir_target.join("created_by_apply.txt").exists(), "legacy path alone is not proof of ownership");
     assert!(dir_target.join("pre_existing.txt").exists(), "pre-existing file untouched");
+}
+
+#[test]
+fn concurrent_env_builds_publish_one_sealed_base() {
+    let (tmp, home) = make_home();
+    let tree = tmp.path().join("dependencies");
+    fs::create_dir(&tree).unwrap();
+    for i in 0..100 {
+        fs::write(tree.join(i.to_string()), format!("file {i}")).unwrap();
+    }
+    let store = CasStore::open(home.clone()).unwrap();
+    let barrier = std::sync::Barrier::new(4);
+    let results = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                s.spawn(|| {
+                    let store = CasStore::open(home.clone()).unwrap();
+                    barrier.wait();
+                    store
+                        .build_env_base(
+                            "npm",
+                            Path::new("unused"),
+                            &tree,
+                            Path::new("node_modules"),
+                            Some("same"),
+                        )
+                        .unwrap()
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|w| w.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let first = &results[0];
+    assert!(
+        results
+            .iter()
+            .all(|r| r.env_id == first.env_id && r.created_at == first.created_at)
+    );
+    assert_eq!(store.db().list_env_bases().unwrap().len(), 1);
+    store.repair().unwrap();
+    assert_eq!(
+        store
+            .read_blob_bytes(&format!("env:{}:50", first.env_id))
+            .unwrap(),
+        b"file 50"
+    );
+}
+
+#[test]
+fn home_resolves_parent_components_and_symlink_prefixes_after_creation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let launch = base.join("launch");
+    fs::create_dir(&launch).unwrap();
+    symlink(&launch, base.join("shortcut")).unwrap();
+    let home = AetherHome::open(base.join("shortcut/../preview-data")).unwrap();
+    assert_eq!(home.root(), base.join("preview-data"));
+    assert_eq!(home.workspaces_dir(), home.workspaces_dir().canonicalize().unwrap());
+    assert_eq!(home.views_dir(), home.views_dir().canonicalize().unwrap());
 }

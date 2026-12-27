@@ -37,6 +37,24 @@ impl GcReport {
 /// Aggregate storage statistics across CAS blobs, bases, workspaces, and snapshots.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StorageStats {
+    #[serde(default)]
+    pub snapshot_logical_reused_bytes: u64,
+    #[serde(default)]
+    pub metadata_allocated_bytes: u64,
+    #[serde(default)]
+    pub wal_allocated_bytes: u64,
+    #[serde(default)]
+    pub remote_mirrors_allocated_bytes: u64,
+    #[serde(default)]
+    pub other_managed_allocated_bytes: u64,
+    #[serde(default)]
+    pub asset_count: u64,
+    #[serde(default)]
+    pub asset_mount_count: u64,
+    #[serde(default)]
+    pub assets_logical_bytes: u64,
+    #[serde(default)]
+    pub assets_allocated_bytes: u64,
     pub blob_count: u64,
     pub cas_logical_bytes: u64,
     pub cas_allocated_bytes: u64,
@@ -216,7 +234,7 @@ impl CasStore {
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if name == ".metadata_never_index" || name.ends_with(".uncommitted") {
+            if name == ".metadata_never_index" || name.ends_with(".uncommitted") || name.starts_with("del-ws-") {
                 continue;
             }
             if !active_q_refs.contains(&q) {
@@ -357,7 +375,49 @@ impl CasStore {
             0.0
         };
 
+        // Count repeated logical references, not a claim about physical extents.
+        // Snapshot totals include aliases. Each distinct locator contributes once.
+        let repeated: i64 = db.connection().query_row(
+            "SELECT MAX(0, (SELECT COALESCE(SUM(total_logical_bytes),0) FROM snapshots)
+             - (SELECT COALESCE(SUM(bytes),0) FROM
+                (SELECT MAX(size_bytes) bytes FROM snapshot_entries
+                 WHERE kind='file' AND blob_hash IS NOT NULL GROUP BY blob_hash)))",
+            [],
+            |r| r.get(0),
+        )?;
+        let root = self.home.root();
+        let mut other = [
+            "backups",
+            "views",
+            "quarantine",
+            "journals",
+            "tmp",
+            "meta.db-shm",
+            "apply-locks",
+            "config.json",
+            "links",
+        ]
+        .iter()
+        .map(|name| path_allocated_bytes(&root.join(name)))
+        .sum::<u64>();
+        for ws in db.list_workspaces()? {
+            let dir = self.home.workspaces_dir().join(ws.ws_id);
+            for name in ["tmp", ".agent-home", ".aetherfs", "INDEX.md"] {
+                other = other.saturating_add(path_allocated_bytes(&dir.join(name)));
+            }
+        }
+        // Never walk game directories to compute the ledger.
+        let (asset_count,asset_mount_count,assets_logical_bytes,assets_allocated_bytes)=db.connection().query_row(
+            "SELECT COUNT(*),(SELECT COUNT(*) FROM workspace_assets),
+            COALESCE(SUM(logical_bytes),0),COALESCE(SUM(allocated_bytes),0) FROM project_assets",
+            [],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
         Ok(StorageStats {
+            asset_count,asset_mount_count,assets_logical_bytes,assets_allocated_bytes,
+            snapshot_logical_reused_bytes: repeated as u64,
+            metadata_allocated_bytes: path_allocated_bytes(&self.home.meta_db_path()),
+            wal_allocated_bytes: path_allocated_bytes(&root.join("meta.db-wal")),
+            remote_mirrors_allocated_bytes: path_allocated_bytes(&root.join("bases/git-remotes")),
+            other_managed_allocated_bytes: other,
             blob_count,
             cas_logical_bytes,
             cas_allocated_bytes,

@@ -10,6 +10,7 @@ use tempfile::TempDir;
 use crate::*;
 
 mod safety;
+mod assets;
 mod scratch_safety;
 mod delivery_safety;
 mod delete_safety;

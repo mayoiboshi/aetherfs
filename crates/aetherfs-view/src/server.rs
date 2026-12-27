@@ -14,7 +14,7 @@ use crate::ViewError;
 use crate::auth::{AuthGuardState, guard_api, guard_host, inject_ui_token};
 use crate::handlers;
 
-pub(crate) const INDEX_HTML: &str = include_str!("../assets/index.html");
+pub(crate) const INDEX_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/index.html"));
 
 /// Configuration for binding and running the local AetherFS UI server.
 #[derive(Debug, Clone)]
@@ -112,6 +112,7 @@ pub async fn serve(cfg: UiConfig) -> Result<(), ViewError> {
 fn build_router(home: AetherHome, token: String) -> Router {
     let api = Router::new()
         .route("/status", get(handlers::status))
+        .route("/activity", get(handlers::activity))
         .route("/config", get(handlers::get_config).post(handlers::update_config))
         .route("/workspaces", get(handlers::list_workspaces))
         .route("/workspaces/spawn", post(handlers::spawn_workspace))
@@ -156,7 +157,15 @@ fn build_router(home: AetherHome, token: String) -> Router {
             "/workspaces/{id}/inputs/delete",
             post(handlers::workspace_delete_input),
         )
+        .route("/projects/{id}/assets",get(crate::assets::library).post(crate::assets::import))
+        .route("/projects/{id}/assets/{asset}",axum::routing::delete(crate::assets::remove))
+        .route("/projects/{id}/assets/{asset}/verify",post(crate::assets::verify))
+        .route("/workspaces/{id}/assets",get(crate::assets::mounts))
+        .route("/workspaces/{id}/assets/{asset}/mount",post(crate::assets::mount))
+        .route("/workspaces/{id}/assets/{asset}/unmount",post(crate::assets::unmount))
+        .route("/workspaces/{id}/assets/{asset}/reveal",post(crate::assets::reveal))
         .route("/workspaces/{id}/context", get(handlers::workspace_context))
+        .route("/workspaces/{id}/overlaps", get(handlers::overlaps))
         .route("/projects", get(handlers::list_projects).post(handlers::create_project))
         .route(
             "/projects/{id}",

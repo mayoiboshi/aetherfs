@@ -1,6 +1,8 @@
 //! Workspace lifecycle, snapshot/rollback/fork, diff, publish, and apply management for AetherFS.
 
 mod apply;
+mod assets;
+pub use aetherfs_cas::ProjectAsset;
 mod accounting;
 mod capture;
 mod code_view;
@@ -30,15 +32,15 @@ mod types;
 pub use aetherfs_sandbox::{AgentProfile, SandboxConfig};
 pub use accounting::{GlobalSpaceAccounting, WorkspaceSpaceAccounting};
 pub use code_view::{
-    CodeViewEntry, CodeViewFile, CodeViewRepoSummary, CodeViewTree, MaterializedCodeView,
+    git_change_status_map, CodeViewEntry, CodeViewFile, CodeViewRepoSummary, CodeViewTree, MaterializedCodeView,
 };
 pub use docs_view::{
     DeleteInputResult, ImportInputsResult, PromoteToDocsResult, WorkspaceFileContent,
     WorkspaceFileEntry, WorkspaceFileTree, WorkspaceFolderCounts,
 };
-pub use delivery::{DeliveryCreateRequest, DeliveryDetail};
+pub use delivery::{ArtifactReview, DeliveryCreateRequest, DeliveryDetail};
 pub use delivery_apply::{
-    DeliveryApplyDryRunRequest, DeliveryApplyPlanReport, DeliveryApplyResult,
+    DeliveryApplyDryRunRequest, DeliveryApplyPlanReport, DeliveryApplyResult, GitDestination,
 };
 pub use error::WorkspaceError;
 pub use git_util::discover_git_repos;

@@ -72,6 +72,7 @@ pub struct LaunchAgentParams {
     pub session_action: Option<String>,
     pub session_id: Option<String>,
     pub isolated_home: Option<bool>,
+    pub build_cache: Option<bool>,
     pub allow_write: Option<Vec<String>>,
 }
 
@@ -85,6 +86,17 @@ struct DesktopSpec {
     supports_resume_deeplink: bool,
     cli_names: &'static [&'static str],
 }
+
+const DEEPSEEK: DesktopSpec = DesktopSpec {
+    id: "deepseek",
+    name: "DeepSeek Harness",
+    bundle_id: "com.deepseek.dsh",
+    app_paths: &["/Applications/DeepSeek Harness.app"],
+    scheme: "dsh://",
+    supports_cwd_deeplink: false,
+    supports_resume_deeplink: false,
+    cli_names: &[],
+};
 
 const DESKTOP_SPECS: &[DesktopSpec] = &[
     DesktopSpec {
@@ -117,6 +129,7 @@ const DESKTOP_SPECS: &[DesktopSpec] = &[
         supports_resume_deeplink: false,
         cli_names: &["agy"],
     },
+    DEEPSEEK,
 ];
 
 fn home_dir() -> Option<PathBuf> {
@@ -131,32 +144,44 @@ fn is_executable_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn parse_info_plist_version(app_path: &Path) -> Option<String> {
-    let plist = app_path.join("Contents/Info.plist");
-    if !plist.is_file() {
+fn plist_value(plist: &Path, key: &str) -> Option<String> {
+    // Some app bundles use a binary plist. plutil reads both formats.
+    let out = Command::new("/usr/bin/plutil")
+        .args(["-extract", key, "raw", "-o", "-"])
+        .arg(plist)
+        .stdin(Stdio::null())
+        .output().ok()?;
+    if !out.status.success() {
         return None;
     }
-    let xml = fs::read_to_string(plist).ok()?;
-    let key_pos = xml.find("<key>CFBundleShortVersionString</key>")?;
-    let rest = &xml[key_pos..];
-    let s_start = rest.find("<string>")? + "<string>".len();
-    let s_end = rest[s_start..].find("</string>")? + s_start;
-    let ver = rest[s_start..s_end].trim();
-    if ver.is_empty() {
-        None
-    } else {
-        Some(ver.to_string())
-    }
+    let value = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+    (!value.is_empty()).then_some(value)
 }
 
 fn find_desktop_app(spec: &DesktopSpec) -> Option<(PathBuf, String)> {
-    for candidate in spec.app_paths {
-        let app = PathBuf::from(candidate);
+    find_desktop_in(spec, home_dir().as_deref())
+}
+
+fn find_desktop_in(spec: &DesktopSpec, home: Option<&Path>) -> Option<(PathBuf, String)> {
+    let paths = spec.app_paths.iter().map(PathBuf::from);
+    let personal = home.into_iter().flat_map(|root| {
+        spec.app_paths.iter().filter_map(move |candidate| {
+            Some(root.join("Applications").join(Path::new(candidate).file_name()?))
+        })
+    });
+    for app in paths.chain(personal) {
         let plist = app.join("Contents/Info.plist");
-        if plist.is_file() {
-            let ver = parse_info_plist_version(&app).unwrap_or_default();
-            return Some((app, ver));
+        if !plist.is_file() {
+            continue;
         }
+        if spec.id == DEEPSEEK.id &&
+            (plist_value(&plist, "CFBundleIdentifier").as_deref() != Some(spec.bundle_id)
+                || !is_executable_file(&app.join("Contents/MacOS/DeepSeek Harness")))
+        {
+            continue;
+        }
+        let version = plist_value(&plist, "CFBundleShortVersionString").unwrap_or_default();
+        return Some((app, version));
     }
     None
 }
@@ -348,7 +373,7 @@ pub fn detect_installed_agents() -> AgentsDiscovery {
         .map(|spec| {
             let desktop = find_desktop_app(spec);
             let cli_binaries = discover_cli_binaries(spec);
-            let default_mode = if spec.id == "codex" && desktop.is_some() {
+            let default_mode = if spec.cli_names.is_empty() || (spec.id == "codex" && desktop.is_some()) {
                 "desktop"
             } else {
                 "sandbox_cli"
@@ -373,11 +398,12 @@ pub fn detect_installed_agents() -> AgentsDiscovery {
 
 pub(crate) fn normalize_agent_id(raw: Option<&str>) -> Result<&'static str, String> {
     let a = raw.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("codex");
-    match a {
+    match a.to_ascii_lowercase().as_str() {
         "codex" => Ok("codex"),
         "claude" => Ok("claude"),
         "antigravity" | "agy" => Ok("antigravity"),
-        _ => Err(format!("agent must be `codex`, `claude`, or `antigravity` (or `agy`), got `{a}`")),
+        "deepseek" | "dsh" | "deepseek-harness" | "deepseek_harness" | "deepseek harness" => Ok("deepseek"),
+        _ => Err(format!("unknown agent `{a}` (expected codex, claude, antigravity or deepseek)")),
     }
 }
 
@@ -447,9 +473,11 @@ fn discover_codex_sessions(cwds: &[String]) -> Vec<DiscoveredSession> {
 
     let c1 = cwds.first().map(String::as_str).unwrap_or("");
     let c2 = cwds.get(1).map(String::as_str).unwrap_or(c1);
+    // A named, persisted "codex exec" run is a resumable user task.
+    // Keep unnamed batch jobs, archived runs and subagents out of the picker.
     let sql = "SELECT id, title, name, preview, updated_at, updated_at_ms, source, git_branch, cwd \
                FROM threads WHERE cwd IN (?1, ?2) AND archived = 0 \
-               AND (source IS NULL OR (source NOT LIKE '{\"subagent%' AND source != 'exec')) \
+               AND (source IS NULL OR (source NOT LIKE '{\"subagent%' AND (source != 'exec' OR length(trim(name)) > 0))) \
                ORDER BY COALESCE(updated_at_ms, updated_at * 1000) DESC LIMIT 8";
     let Ok(mut stmt) = conn.prepare(sql) else { return Vec::new() };
     let rows = stmt.query_map(rusqlite::params![c1, c2], |row| {
@@ -764,7 +792,10 @@ pub fn launch_agent_for_workspace(
     body: LaunchAgentParams,
 ) -> Result<Value, (u16, Value)> {
     let agent = normalize_agent_id(body.agent.as_deref()).map_err(|m| bad_request("INVALID_AGENT", m))?;
-    let mode = match body.mode.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("sandbox_cli") {
+    let spec = DESKTOP_SPECS.iter().find(|spec| spec.id == agent)
+        .expect("normalized agents have a desktop spec");
+    let default_mode = if spec.cli_names.is_empty() { "desktop" } else { "sandbox_cli" };
+    let mode = match body.mode.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(default_mode) {
         "desktop" => "desktop",
         "sandbox_cli" => "sandbox_cli",
         other => return Err(bad_request("INVALID_MODE", format!("mode must be `desktop` or `sandbox_cli`, got `{other}`"))),
@@ -780,6 +811,17 @@ pub fn launch_agent_for_workspace(
         "resume" => "resume",
         other => return Err(bad_request("INVALID_SESSION_ACTION", format!("session_action must be `new` or `resume`, got `{other}`"))),
     };
+
+    if spec.cli_names.is_empty() {
+        if mode != "desktop" || body.isolated_home == Some(true) || body.build_cache == Some(true)
+            || body.binary_path.is_some() || body.allow_write.as_ref().is_some_and(|p| !p.is_empty())
+        {
+            return Err(bad_request("DESKTOP_ONLY", "DeepSeek Harness supports desktop launch only"));
+        }
+        if session_action == "resume" || body.session_id.is_some() {
+            return Err(bad_request("DESKTOP_RESUME_UNSUPPORTED", "Choose the session inside DeepSeek Harness"));
+        }
+    }
 
     let session_id = match session_action {
         "resume" => {
@@ -801,104 +843,28 @@ pub fn launch_agent_for_workspace(
         _ => None,
     };
 
-    let discovery = detect_installed_agents();
-    let agent_info = discovery
-        .agents
-        .iter()
-        .find(|a| a.id == agent)
-        .expect("DESKTOP_SPECS covers all normalized agents");
-
-    if mode == "desktop" && session_action == "resume" && agent != "codex" {
-        return Err(bad_request(
-            "DESKTOP_RESUME_UNSUPPORTED",
-            format!("`{agent}` desktop deep link does not support resuming sessions; use `new` or mode `sandbox_cli`"),
-        ));
+    if mode == "desktop" && session_action == "resume" && !spec.supports_resume_deeplink {
+        return Err(bad_request("DESKTOP_RESUME_UNSUPPORTED",
+            format!("{} does not support resuming a session via deep link", spec.name)));
     }
 
     let mgr = WorkspaceManager::open(home.clone()).map_err(|e| workspace_err_tuple(WorkspaceError::from(e)))?;
+    if mode == "desktop" {
+        return launch_desktop(&mgr, id, spec, session_id.as_deref()).map_err(workspace_err_tuple);
+    }
+
     let ws = mgr.get_workspace(id).map_err(workspace_err_tuple)?;
     let work_dir = mgr.ensure_work_dir_present(id).map_err(workspace_err_tuple)?;
     let work_dir_str = work_dir.to_string_lossy().into_owned();
     let shortcut_path = aetherfs_workspace::links::find_workspace_shortcut(&home, &ws)
         .map(|p| p.to_string_lossy().into_owned());
-    let short_command = format!("afs {} {}", agent, shell_quote(&ws.name));
+    // The CLI obtains the lifetime lease on startup. Reject an already busy
+    // target here as well, before opening any external application.
+    drop(mgr.writer_guard(id).map_err(workspace_err_tuple)?);
+    let short_command = format!("afs {} {}", agent, shell_quote(&ws.ws_id));
     let mocked = std::env::var_os("AETHERFS_TEST_LAUNCH_AGENT_MOCK").is_some_and(|v| !v.is_empty());
 
-    if mode == "desktop" {
-        let spec = DESKTOP_SPECS.iter().find(|s| s.id == agent).unwrap();
-        if !agent_info.desktop_app_installed {
-            return Err(bad_request(
-                "DESKTOP_APP_NOT_INSTALLED",
-                format!("未找到 `{}` 桌面应用，无法使用桌面模式启动。", spec.name),
-            ));
-        }
-        let (deeplink, cwd_supported, hint): (Option<String>, bool, Option<&str>) = match agent {
-            "codex" => {
-                let link = match session_action {
-                    "resume" => format!("codex://threads/{}", session_id.as_deref().unwrap_or("")),
-                    _ => format!("codex://threads/new?path={}&mode=codex", percent_encode_query(&work_dir_str)),
-                };
-                (Some(link), true, None)
-            }
-            "claude" => (
-                Some(format!("claude://code/new?folder={}", percent_encode_query(&work_dir_str))),
-                true,
-                None,
-            ),
-            _ => (
-                None,
-                false,
-                Some("Antigravity 不支持按路径直达 deeplink，请在 Antigravity 中打开工作区目录或快捷方式。"),
-            ),
-        };
-
-        if !mocked {
-            let mut cmd = Command::new("/usr/bin/open");
-            cmd.arg("-b").arg(spec.bundle_id);
-            if let Some(link) = &deeplink {
-                cmd.arg(link);
-            }
-            cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-            let status = cmd.status().map_err(|e| {
-                (
-                    500,
-                    json!({
-                        "error": "LAUNCH_AGENT_FAILED",
-                        "code": "LAUNCH_AGENT_FAILED",
-                        "message": format!("无法调用 open 启动桌面端：{e}"),
-                    }),
-                )
-            })?;
-            if !status.success() {
-                return Err((500, json!({
-                    "error": "LAUNCH_AGENT_FAILED",
-                    "code": "LAUNCH_AGENT_FAILED",
-                    "message": format!("open 退出码非 0: {status}"),
-                })));
-            }
-        }
-
-        return Ok(json!({
-            "ok": true,
-            "launched": true,
-            "mocked": mocked,
-            "mode": "desktop",
-            "agent": agent,
-            "ws_id": ws.ws_id,
-            "workspace_name": ws.name,
-            "deeplink": deeplink,
-            "cwd_deeplink_supported": cwd_supported,
-            "session_action": session_action,
-            "session_id": session_id,
-            "work_dir": work_dir_str,
-            "shortcut_path": shortcut_path,
-            "command": Value::Null,
-            "short_command": short_command,
-            "hint": hint,
-        }));
-    }
-
-    let verified = &agent_info.cli_binaries;
+    let verified = discover_cli_binaries(spec);
     let selected_bin = if let Some(requested) = body.binary_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let canon_requested = fs::canonicalize(requested)
             .map(|p| p.to_string_lossy().into_owned())
@@ -957,6 +923,9 @@ pub fn launch_agent_for_workspace(
     ];
     if body.isolated_home.unwrap_or(false) {
         cmd_parts.push("--isolated-home".to_string());
+    }
+    if body.build_cache.unwrap_or(false) {
+        cmd_parts.push("--build-cache".to_string());
     }
     if let Some(extra) = &body.allow_write {
         for p in extra {
@@ -1054,11 +1023,99 @@ pub fn launch_agent_for_workspace(
     }))
 }
 
+/// Launch the GUI without starting a terminal, changing desktop settings or
+/// pretending that the GUI accepted a workspace or a session ID.
+pub fn launch_deepseek_desktop(
+    mgr: &WorkspaceManager,
+    id: &str,
+) -> Result<Value, WorkspaceError> {
+    launch_desktop(mgr, id, &DEEPSEEK, None)
+}
+
+fn launch_desktop(
+    mgr: &WorkspaceManager,
+    id: &str,
+    spec: &DesktopSpec,
+    session_id: Option<&str>,
+) -> Result<Value, WorkspaceError> {
+    let _lifecycle = mgr.workspace_guard(id, false)?;
+    let ws = mgr.get_workspace(id)?;
+    let work = mgr.ensure_work_dir_present(id)?;
+    if work.canonicalize()? != work {
+        return Err(WorkspaceError::PolicyRefusal {
+            code: "PATH_ESCAPE",
+            message: "The workspace directory was redirected".into(),
+            recovery: "Check the workspace directory before launching an editor.".into(),
+            next_command: None,
+        });
+    }
+    // Hold the guard through dispatch. No lifetime lease is claimed for a GUI.
+    let _writer = mgr.writer_guard(id)?;
+    let mocked = std::env::var_os("AETHERFS_TEST_LAUNCH_AGENT_MOCK").is_some_and(|v| !v.is_empty());
+    if find_desktop_app(spec).is_none() && !mocked {
+        return Err(WorkspaceError::PolicyRefusal {
+            code: "DESKTOP_APP_NOT_INSTALLED",
+            message: format!("未找到 {} 桌面应用。", spec.name),
+            recovery: "Install the desktop application in Applications and try again.".into(),
+            next_command: None,
+        });
+    }
+    let work_dir = work.to_string_lossy();
+    let shortcut = aetherfs_workspace::links::find_workspace_shortcut(mgr.home(), &ws);
+    let agent = spec.id;
+    let (deeplink, hint): (Option<String>, Option<&str>) = match agent {
+        "codex" => (Some(match session_id {
+            Some(sid) => format!("codex://threads/{sid}"),
+            None => format!("codex://threads/new?path={}&mode=codex", percent_encode_query(&work_dir)),
+        }), None),
+        "claude" => (Some(format!("claude://code/new?folder={}", percent_encode_query(&work_dir))), None),
+        // The macOS handler accepts this exact URL. It focuses the app only.
+        "deepseek" => (
+            Some("dsh://open".into()),
+            Some("请复制工作目录，在 DeepSeek Harness 中点「添加工作区」，按 ⇧⌘G 粘贴路径并确认。"),
+        ),
+        _ => (None, Some("Antigravity 不支持按路径直达 deeplink，请在 Antigravity 中打开工作区目录或快捷方式。")),
+    };
+    if !mocked {
+        let mut cmd = Command::new("/usr/bin/open");
+        cmd.arg("-b").arg(spec.bundle_id);
+        if let Some(link) = &deeplink {
+            cmd.arg(link);
+        }
+        let failed = |message: String| WorkspaceError::PolicyRefusal {
+            code: "LAUNCH_AGENT_FAILED",
+            message,
+            recovery: format!("Check that {} can be opened on this Mac.", spec.name),
+            next_command: None,
+        };
+        let status = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .status().map_err(|e| failed(format!("无法调用 open 启动桌面端：{e}")))?;
+        if !status.success() {
+            return Err(failed(format!("open 退出码非 0: {status}")));
+        }
+    }
+    let short_command = if agent == "deepseek" {
+        format!("afs dsh --ws {}", shell_quote(&ws.ws_id))
+    } else {
+        format!("afs {} {}", agent, shell_quote(&ws.ws_id))
+    };
+    Ok(json!({
+        "ok": true, "launched": true, "mocked": mocked,
+        "mode": "desktop", "agent": agent, "ws_id": ws.ws_id, "workspace_name": ws.name,
+        "deeplink": deeplink, "cwd_deeplink_supported": spec.supports_cwd_deeplink,
+        "session_action": if session_id.is_some() { "resume" } else { "new" },
+        "session_id": session_id, "work_dir": work_dir, "shortcut_path": shortcut,
+        "command": Value::Null, "short_command": short_command, "hint": hint,
+    }))
+}
+
 fn workspace_err_tuple(err: WorkspaceError) -> (u16, Value) {
     let status = match &err {
         WorkspaceError::NotFound(_) => 404,
         WorkspaceError::UsageError(_) => 400,
         WorkspaceError::PolicyRefusal { code: "PATH_ESCAPE", .. } => 403,
+        WorkspaceError::PolicyRefusal { code: "DESKTOP_APP_NOT_INSTALLED", .. } => 400,
+        WorkspaceError::PolicyRefusal { code: "LAUNCH_AGENT_FAILED", .. } => 500,
         WorkspaceError::PolicyRefusal { .. } => 409,
         _ => 500,
     };
@@ -1072,4 +1129,39 @@ fn workspace_err_tuple(err: WorkspaceError) -> (u16, Value) {
         body["recovery"] = json!(rec);
     }
     (status, body)
+}
+
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::*;
+
+    #[test]
+    fn personal_app_discovery_requires_a_matching_harness_bundle() {
+        let root = tempfile::tempdir().unwrap();
+        let spec = DesktopSpec { app_paths: &["/absent/DeepSeek Harness.app"], ..DEEPSEEK };
+        let app = root.path().join("Applications/DeepSeek Harness.app");
+        let contents = app.join("Contents");
+        let discover = || find_desktop_in(&spec, Some(root.path()));
+        assert!(discover().is_none());
+        fs::create_dir_all(contents.join("MacOS")).unwrap();
+        let plist = contents.join("Info.plist");
+        let write_info = |id: &str| {
+            fs::write(&plist, format!(r#"<?xml version="1.0" encoding="UTF-8"?>
+                <plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{id}</string>
+                <key>CFBundleShortVersionString</key><string>0.3.0-rc.5</string></dict></plist>"#)).unwrap();
+        };
+        write_info("com.deepseek.dsh");
+        assert!(discover().is_none());
+        let exe = contents.join("MacOS/DeepSeek Harness");
+        fs::write(&exe, "").unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        write_info("other.desktop.app");
+        assert!(discover().is_none());
+        write_info("com.deepseek.dsh");
+        assert_eq!(discover(), Some((app.clone(), "0.3.0-rc.5".into())));
+        assert!(Command::new("/usr/bin/plutil").args(["-convert", "binary1"])
+            .arg(plist).status().unwrap().success());
+        assert_eq!(discover(), Some((app, "0.3.0-rc.5".into())));
+    }
 }

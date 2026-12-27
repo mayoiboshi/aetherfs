@@ -313,3 +313,66 @@ fn multi_preview_includes_pending_commit_and_late_conflict_blocks_all() {
     assert!(dpreview.conflicts.iter().any(|c| c.contains("branch review already exists")));
     assert_eq!(git(&src.join("a"), &["branch", "--list", "review"]), "");
 }
+
+#[test]
+fn repeated_snapshots_share_entries_and_git_without_sharing_lifetime() {
+    let (tmp, _, mgr) = setup();
+    let origin = tmp.path().join("repo");
+    init_git_repo(&origin);
+    let ws = mgr
+        .spawn(SpawnRequest {
+            source: SpawnSource::Git {
+                repo_path: origin,
+                rev: None,
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    let id = &ws.workspace.ws_id;
+    let db = mgr.store().db();
+    let first = mgr.checkpoint(id, None).unwrap();
+    let mut head = first.snapshot.snap_id.clone();
+    for _ in 0..4 {
+        let next = mgr.checkpoint(id, Some("same bytes".into())).unwrap();
+        assert!(next.shared_manifest);
+        assert_eq!(next.snapshot.parent_snap_id, Some(head));
+        head = next.snapshot.snap_id;
+        assert_eq!(db.manifest_owner(&head).unwrap(), first.snapshot.snap_id);
+        assert_eq!(
+            db.get_snapshot_entry(&head, "work", "tracked.txt")
+                .unwrap()
+                .unwrap()
+                .snap_id,
+            head
+        );
+        assert!(
+            db.git_manifest(&head)
+                .unwrap()
+                .unwrap()
+                .iter()
+                .all(|e| e.snap_id == head)
+        );
+    }
+    let rows: i64 = db
+        .connection()
+        .query_row("SELECT COUNT(*) FROM snapshot_git", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 1);
+    assert!(db.delete_snapshot_entries(&head).is_err());
+    assert!(
+        db.replace_snapshot_entries(&first.snapshot.snap_id, &[])
+            .is_err()
+    );
+    assert!(db.delete_snapshot(&first.snapshot.snap_id).unwrap());
+    assert!(db.has_snapshot_git(&head).unwrap());
+    assert!(db.list_legacy_snapshot_ids(id).unwrap().is_empty());
+    let fork = mgr.fork(&head, None, Default::default()).unwrap();
+    mgr.workspace_delete(id, true).unwrap();
+    mgr.store().gc(true, true).unwrap();
+    mgr.dehydrate(&fork.workspace.ws_id).unwrap();
+    mgr.rehydrate(&fork.workspace.ws_id).unwrap();
+    assert_eq!(
+        fs::read(fork.paths.work.join("tracked.txt")).unwrap(),
+        b"line1\nline2\nline3\n"
+    );
+}

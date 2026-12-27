@@ -68,6 +68,69 @@ async function killInStage(args,prefix){
   }
 }
 
+async function isolateWriters(){
+  const a=afs("spawn","--name","first")
+  const b=afs("spawn","--name","second")
+  const id=a.workspace.ws_id, other=b.workspace.ws_id
+  const ready=join(a.paths.work,"ready"), stop=join(a.paths.work,"stop")
+  const running=launch(["run","--ws",id,"--","/bin/sh","-c",
+    'echo A > shared; touch ready; while [ ! -f stop ]; do sleep 0.1; done'])
+  try {
+    const deadline=Date.now()+15000
+    while(!fs.existsSync(ready)){
+      assert.ok(Date.now()<deadline && running.child.exitCode===null,"first writer failed to start")
+      await new Promise(r=>setTimeout(r,15))
+    }
+    const second=await launch(["run","--ws",id,"--","/bin/sh","-c","echo B > shared"]).done
+    assert.equal(second.code,3,second.output+second.error)
+    assert.equal(JSON.parse(second.output).error.code,"WORKSPACE_BUSY")
+    assert.equal(afs("context","--ws",id).managed,true)
+    assert.equal(file(join(a.paths.work,"shared")).trim(),"A")
+    const denial=await launch(["run","--ws",other,"--allow-write",a.paths.work,"--","/usr/bin/true"]).done
+    assert.equal(denial.code,3)
+    assert.equal(JSON.parse(denial.output).error.code,"ALLOW_WRITE_DENIED")
+    afs("run","--ws",other,"--","/bin/sh","-c","echo B > shared; echo reviewed > artifacts/out")
+    assert.equal(file(join(b.paths.work,"shared")).trim(),"B")
+    afs("publish","--ws",other,"out","--title","report")
+    const frozen=afs("delivery","create","--ws",other,"--title","review")
+    const args=["apply","--delivery",frozen.delivery.delivery_id]
+    const target=join(base,"sibling-export")
+    const plan=afs(...args,"--target",target,"--dry-run")
+    assert.ok(afs(...args,"--confirm",plan.plan_id).applied)
+    assert.equal(file(join(target,"out")).trim(),"reviewed")
+    assert.equal(afs("context","--ws",id).managed,true)
+  } finally {
+    fs.writeFileSync(stop,"")
+    const end=await running.done
+    assert.equal(end.code,0,end.output+end.error)
+  }
+  assert.equal(afs("context","--ws",id).managed,false)
+  console.log("PASS  one writer, independent sibling edit and confirmation, protected extra grants, accurate session lifetime")
+}
+
+async function coldEnv(){
+  const source=join(base,"deps")
+  fs.mkdirSync(source)
+  for(let i=0;i<800;i++) fs.writeFileSync(join(source,String(i)),"module "+i)
+  const build=["env","build","--source",source,"--kind","npm","--key","same-key"]
+  const responses=await Promise.all(Array.from({length:4},()=>launch(build).done))
+  const ids=new Set(responses.map(r=>{
+    assert.equal(r.code,0,r.output+r.error)
+    return JSON.parse(r.output).env_id
+  }))
+  assert.equal(ids.size,1)
+  const envId=Array.from(ids)[0]
+  const ws=afs("spawn","--env",envId)
+  const id=ws.workspace.ws_id
+  const snap=afs("checkpoint","--ws",id,"-m","dependency").snapshot.snap_id
+  assert.deepEqual(afs("diff","--ws",id,"--from",snap,"--to",snap).files,[])
+  afs("dehydrate","--ws",id)
+  afs("gc","--include-env","--apply")
+  afs("rehydrate","--ws",id)
+  assert.equal(file(join(ws.paths.work,"node_modules","17")),"module 17")
+  console.log("PASS  four process cold env build, external dependency diff, GC, verified restore")
+}
+
 async function stress(){
   const ws=afs("spawn","--name","stress")
   const id=ws.workspace.ws_id
@@ -140,29 +203,31 @@ function upgrade(){
   const snap=at(old,home,"checkpoint","--ws",id,"-m","original").snapshot.snap_id
   const draft=join(ws.paths.work,"scratch","local.txt")
   fs.writeFileSync(draft,"legacy scratch")
-  assert.equal(sql(home,"PRAGMA user_version"),"2")
+  const priorSchema=sql(home,"PRAGMA user_version")
+  assert.ok(["2","3","4"].includes(priorSchema))
   const saved=join(base,"backup")
   run("/bin/cp",["-Rp",home,saved])
   const before=digest(saved)
   at(bin,home,"status")
-  assert.equal(sql(home,"PRAGMA user_version"),"3")
-  const backups=fs.readdirSync(join(home,"backups")).filter(n=>n.startsWith("meta-v2-"))
+  assert.equal(sql(home,"PRAGMA user_version"),"5")
+  const backups=fs.readdirSync(join(home,"backups")).filter(n=>n.startsWith("meta-v"+priorSchema+"-"))
   assert.equal(backups.length,1)
   const backup=join(home,"backups",backups[0])
-  assert.equal(run("/usr/bin/sqlite3",["-readonly",backup,"PRAGMA user_version"]),"2")
+  assert.equal(run("/usr/bin/sqlite3",["-readonly",backup,"PRAGMA user_version"]),priorSchema)
   at(bin,home,"dehydrate","--ws",id)
   at(bin,home,"rehydrate","--ws",id)
   assert.equal(file(p),"previous")
-  assert.equal(file(draft),"legacy scratch")
+  assert.equal(fs.existsSync(draft),priorSchema==="2")
+  if(priorSchema==="2") assert.equal(file(draft),"legacy scratch")
   assert.deepEqual(digest(saved),before)
   fs.renameSync(home,join(base,"upgraded"))
   fs.renameSync(saved,home)
   at(old,home,"status")
-  assert.equal(sql(home,"PRAGMA user_version"),"2")
+  assert.equal(sql(home,"PRAGMA user_version"),priorSchema)
   assert.equal(sql(home,"SELECT head_snapshot_id FROM workspaces WHERE ws_id='"+id+"'"),snap)
   assert.equal(file(p),"previous")
   assert.equal(file(draft),"legacy scratch")
-  console.log("PASS  v2 to v3 with database backup, legacy scratch cold restore, same-path full-home rollback to previous binary")
+  console.log("PASS  v"+priorSchema+" to v5 with database backup, scratch policy, cold restore and same-path rollback")
 }
 
 function verifyProjects(){
@@ -260,6 +325,8 @@ function verifyProjects(){
 
 try {
   await stress()
+  await isolateWriters()
+  await coldEnv()
   if(previous && previous!=="-") upgrade()
   if(sources.length) verifyProjects()
 } finally {

@@ -2,6 +2,8 @@
 
 pub mod auth;
 mod agents;
+mod assets;
+mod delivery_status;
 mod handlers;
 mod server;
 
@@ -9,6 +11,7 @@ use aetherfs_cas::CasError;
 use aetherfs_workspace::WorkspaceError;
 use thiserror::Error;
 
+pub use agents::launch_deepseek_desktop;
 pub use server::{BoundUiServer, UiConfig, bind_server, serve};
 
 /// Errors produced while binding or serving the AetherFS view server.

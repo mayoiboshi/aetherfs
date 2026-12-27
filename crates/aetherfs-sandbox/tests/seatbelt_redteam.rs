@@ -367,6 +367,26 @@ fn find_python3() -> Option<String> {
 }
 
 #[test]
+fn managed_zsh_uses_workspace_temp_for_here_documents() {
+    let fx = Fixture::new();
+    let cfg = fx.config();
+    let script = r#"
+set -eu
+test "$TMPPREFIX" = "$TMPDIR/zsh"
+/bin/cat <<'END'
+session input
+END
+"#;
+    let out = run_in_sandbox(
+        &cfg,
+        &["/bin/zsh".into(), "-fc".into(), script.into()],
+        RunOptions { capture: true },
+    ).unwrap();
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(out.stdout.trim(), "session input");
+}
+
+#[test]
 fn workspace_work_outputs_tmp_and_git_workflow_succeed() {
     let fx = Fixture::new();
     let cfg = fx.config();

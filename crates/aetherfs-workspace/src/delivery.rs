@@ -31,6 +31,43 @@ pub struct DeliveryDetail {
     pub repos: Vec<DeliveryRepoRecord>,
     pub artifacts: Vec<DeliveryArtifactRecord>,
     pub plans: Vec<aetherfs_cas::ApplyPlanRecord>,
+    #[serde(default)]
+    pub artifact_review: Vec<ArtifactReview>,
+}
+
+/// Independent destinations: a Git candidate is not a directory export.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ArtifactReview {
+    pub rel_path: String,
+    pub source_dir: Option<String>,
+    pub draft_hash: Option<String>,
+    pub version_id: Option<String>,
+    pub version_num: Option<i64>,
+    pub export_hash: Option<String>,
+    pub in_git: bool,
+}
+
+fn mark_git_paths(review: &mut BTreeMap<String, ArtifactReview>, paths: Vec<String>) {
+    for path in paths {
+        if let Some(rel) = path.strip_prefix("artifacts/") {
+            let item = review.entry(rel.to_owned()).or_default();
+            item.rel_path = rel.to_owned();
+            item.in_git = true;
+        }
+    }
+}
+
+fn record_version(
+    review: &mut BTreeMap<String, ArtifactReview>,
+    v: &aetherfs_cas::ArtifactVersionRecord,
+) {
+    let row = review.entry(v.rel_path.clone()).or_default();
+    if row.version_num.is_none_or(|n| n < v.version_num) {
+        row.rel_path.clone_from(&v.rel_path);
+        row.version_num = Some(v.version_num);
+        row.version_id = Some(v.version_id.clone());
+        row.export_hash = Some(v.blob_hash.clone());
+    }
 }
 
 struct RepoCandidateSpec {
@@ -112,6 +149,20 @@ pub(crate) fn commits_ahead_count(
     Ok(out.trim().parse().unwrap_or(0))
 }
 
+fn untracked_artifacts(repo: &Path) -> Result<Vec<String>, WorkspaceError> {
+    crate::git_util::git_paths(
+        repo,
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            "artifacts",
+        ],
+    )
+}
+
 fn create_frozen_bundle(
     source_repo: &Path,
     base_commit: &str,
@@ -164,6 +215,41 @@ fn create_frozen_bundle(
 }
 
 impl WorkspaceManager {
+    pub fn artifact_review(&self, ws_id: &str) -> Result<Vec<ArtifactReview>, WorkspaceError> {
+        self.artifact_review_for_files(ws_id, self.list_deliverable_files(ws_id)?)
+    }
+
+    pub fn artifact_review_for_files(
+        &self,
+        ws_id: &str,
+        files: Vec<crate::DeliverableFileInfo>,
+    ) -> Result<Vec<ArtifactReview>, WorkspaceError> {
+        let mut review = BTreeMap::new();
+        for v in self.store.db().list_artifact_versions(ws_id, None)? {
+            record_version(&mut review, &v);
+        }
+        for file in files {
+            let row = review.entry(file.rel_path.clone()).or_default();
+            row.rel_path = file.rel_path;
+            row.source_dir = Some(file.source_dir);
+            row.draft_hash = Some(match file.checked_hash {
+                Some(hash) => hash,
+                None => aetherfs_cas::hash_file(&file.abs_path)?,
+            });
+        }
+        let work = self.workspace_paths(ws_id)?.work;
+        if work.join(".git").is_dir() && !review.is_empty() {
+            let mut paths =
+                crate::git_util::git_paths(&work, &["ls-files", "-z", "--", "artifacts"])?;
+            if !self.store.db().managed_artifacts(ws_id)? {
+                paths.extend(untracked_artifacts(&work)?);
+            }
+            paths.retain(|p| work.join(p).symlink_metadata().is_ok());
+            mark_git_paths(&mut review, paths);
+        }
+        Ok(review.into_values().collect())
+    }
+
     /// Freezes an immutable delivery checkpoint, candidate repo commits/bundles, and published artifact versions.
     pub fn delivery_create(
         &self,
@@ -179,8 +265,8 @@ impl WorkspaceManager {
             return Err(WorkspaceError::PolicyRefusal {
                 code: "WORKSPACE_DEHYDRATED",
                 message: format!("cannot create delivery from workspace in `{}` state", ws.state),
-                recovery: format!("Run `afs rehydrate {}` first", ws.ws_id),
-                next_command: Some(format!("afs rehydrate {}", ws.ws_id)),
+                recovery: format!("Run `afs rehydrate --ws {}` first", ws.ws_id),
+                next_command: Some(format!("afs rehydrate --ws {}", ws.ws_id)),
             });
         }
         self.ensure_work_dir_present(&req.ws_id)?;
@@ -234,8 +320,24 @@ impl WorkspaceManager {
         let result = (|| -> Result<DeliveryDetail, WorkspaceError> {
             let frozen = tmp.path().join("work");
             self.materialize_snapshot_entries(&snapshot_id, &frozen, &tmp.path().join("outputs"))?;
-            let specs = self.collect_delivery_repo_specs(ws, &frozen)?;
+            self.strip_delivery_mounts(&snapshot_id, &frozen)?;
+            let specs = self.collect_delivery_repo_specs(ws, &snapshot_id, &frozen)?;
             let mut delivery_repos = Vec::new();
+            let mut review = BTreeMap::new();
+            for v in &versions { record_version(&mut review, v); }
+            for entry in self.store.db().list_snapshot_entries(&snapshot_id, None)? {
+                if entry.kind != "file" { continue; }
+                let (source, rel) = if entry.scope == "outputs" {
+                    ("outputs", entry.rel_path.as_str())
+                } else if let Some(rel) = entry.rel_path.strip_prefix("artifacts/") {
+                    ("artifacts", rel)
+                } else { continue };
+                let row = review.entry(rel.to_owned()).or_default();
+                if row.source_dir.as_deref() == Some("artifacts") { continue; }
+                row.rel_path = rel.to_owned();
+                row.source_dir = Some(source.into());
+                row.draft_hash = entry.blob_hash;
+            }
 
             for spec in specs {
                 let repo_dir = crate::git_util::safe_join_rel(&frozen, &spec.rel_path)?;
@@ -243,6 +345,14 @@ impl WorkspaceManager {
                     return Err(WorkspaceError::NotFound(format!(
                         "repository {} missing from frozen checkpoint", spec.rel_path
                     )));
+                }
+                if spec.rel_path == "." && self.store.db().managed_artifacts(&ws.ws_id)? {
+                    // Operate only on the private materialization. Explicitly staged
+                    // and tracked paths retain the project's Git semantics.
+                    for rel in untracked_artifacts(&repo_dir)? {
+                        let path = crate::git_util::safe_join_rel(&repo_dir, &rel)?;
+                        if !path.symlink_metadata()?.is_dir() { fs::remove_file(path)?; }
+                    }
                 }
                 let head_commit = run_git(&repo_dir, &["rev-parse", "HEAD"])?.trim().to_string();
                 let dirty = !run_git(&repo_dir, &["status", "--porcelain"])?.trim().is_empty();
@@ -254,6 +364,10 @@ impl WorkspaceManager {
                     head_commit.clone()
                 };
 
+                if spec.rel_path == "." {
+                    mark_git_paths(&mut review, crate::git_util::git_paths(&repo_dir,
+                        &["ls-tree", "-r", "-z", "--name-only", &candidate_commit, "--", "artifacts"])?);
+                }
                 let base_commit = spec.base_commit.trim().to_string();
                 if !base_commit.is_empty()
                     && !crate::git_util::git_success(
@@ -330,15 +444,16 @@ impl WorkspaceManager {
                 status: "frozen".to_string(),
                 created_at: now_rfc3339(),
             };
-            self.store
-                .db()
-                .insert_delivery_tx(&record, &delivery_repos, &delivery_artifacts)?;
+            let artifact_review: Vec<_> = review.into_values().collect();
+            self.store.db().insert_reviewed_delivery(&record, &delivery_repos,
+                &delivery_artifacts, &serde_json::to_string(&artifact_review)?)?;
             // The immutable delivery owns the bundle as soon as the transaction succeeds.
             // A later index refresh must never delete committed delivery data.
             Ok(DeliveryDetail {
                 delivery: record,
                 repos: delivery_repos,
                 artifacts: delivery_artifacts,
+                artifact_review,
                 plans: Vec::new(),
             })
         })();
@@ -382,6 +497,8 @@ impl WorkspaceManager {
             repos,
             artifacts,
             plans,
+            artifact_review: self.store.db().delivery_review(delivery_id)?
+                .map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or_default(),
         })
     }
 
@@ -400,10 +517,11 @@ impl WorkspaceManager {
     fn collect_delivery_repo_specs(
         &self,
         ws: &aetherfs_cas::WorkspaceRecord,
+        snap_id: &str,
         frozen: &Path,
     ) -> Result<Vec<RepoCandidateSpec>, WorkspaceError> {
-
-        let bound = self.store.db().list_workspace_repos(&ws.ws_id)?;
+        let mut ws = ws.clone();
+        let bound = self.store.db().restore_binding(&mut ws, snap_id)?;
         let origin_hint = if ws.origin_path.is_empty() {
             None
         } else {

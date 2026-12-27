@@ -17,6 +17,8 @@ use crate::types::{EnvMountSpec, InheritedChange, SpawnRequest, SpawnSource};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectDetail {
+    #[serde(default)]
+    pub assets: Vec<aetherfs_cas::ProjectAsset>,
     pub project: ProjectRecord,
     pub repos: Vec<ProjectRepoRecord>,
     pub workspaces: Vec<WorkspaceRecord>,
@@ -334,6 +336,7 @@ impl WorkspaceManager {
             .filter(|w| w.project_id.as_deref() == Some(project_id))
             .collect();
         Ok(ProjectDetail {
+            assets: self.store.db().project_assets(project_id)?,
             project,
             repos,
             workspaces,
@@ -410,14 +413,14 @@ impl WorkspaceManager {
         &self,
         req: AddWorkspaceRepoRequest,
     ) -> Result<WorkspaceRepoRecord, WorkspaceError> {
-        let _guard = self.workspace_guard(&req.ws_id, false)?;
+        let _guard = self.workspace_guard(&req.ws_id, true)?;
         let mut ws = self.get_workspace(&req.ws_id)?;
         if ws.state != "active" {
             return Err(WorkspaceError::PolicyRefusal {
                 code: "WORKSPACE_DEHYDRATED",
                 message: format!("workspace {} is in `{}` state", ws.ws_id, ws.state),
-                recovery: format!("Run `afs rehydrate {}` first", ws.ws_id),
-                next_command: Some(format!("afs rehydrate {}", ws.ws_id)),
+                recovery: format!("Run `afs rehydrate --ws {}` first", ws.ws_id),
+                next_command: Some(format!("afs rehydrate --ws {}", ws.ws_id)),
             });
         }
         let paths = self.workspace_paths(&req.ws_id)?;

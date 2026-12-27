@@ -132,6 +132,8 @@ pub struct DeliverableFileInfo {
     pub source_dir: String,
     pub size_bytes: u64,
     pub published: bool,
+    #[serde(skip)]
+    pub(crate) checked_hash: Option<String>,
 }
 /// Result of spawning (or forking) a workspace.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,6 +146,10 @@ pub struct SpawnResult {
 /// Rich view of a workspace including live APFS usage, snapshots, artifacts, and events.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceDetail {
+    #[serde(default)]
+    pub mounted_assets: Vec<aetherfs_cas::ProjectAsset>,
+    #[serde(default)]
+    pub operation_origins: std::collections::BTreeMap<String, Option<String>>,
     pub workspace: WorkspaceRecord,
     pub paths: WorkspacePaths,
     pub live_usage: Option<TreeUsageSummary>,
@@ -172,6 +178,8 @@ pub struct WorkspaceDetail {
 /// Completeness classification of a snapshot manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotMeta {
+    #[serde(default)]
+    pub asset_ids: Vec<String>,
     pub snap_id: String,
     pub complete: bool,
     pub legacy: bool,
@@ -246,6 +254,12 @@ pub struct CheckpointResult {
     pub entries_count: usize,
     pub reused_blobs: usize,
     pub new_blobs: usize,
+    #[serde(default)]
+    pub shared_manifest: bool,
+    #[serde(default)]
+    pub asset_ids: Vec<String>,
+    #[serde(default)]
+    pub write_lock_us: u64,
 }
 
 /// Result of a `rollback` operation.

@@ -218,7 +218,7 @@ fn scale_50mb_git_repo_10_concurrent_spawns_and_env_base_apfs_savings() {
         let u = measure_tree_usage(w).expect("measure work tree");
         assert!(u.logical_bytes >= 52 * 1024 * 1024);
         total_logical += u.logical_bytes;
-        total_private += u.private_bytes.unwrap_or(0);
+        total_private += u.private_bytes.expect("APFS private bytes unavailable; cannot verify COW savings");
         total_allocated += u.allocated_bytes;
         total_saved += u.saved_bytes.unwrap_or(0);
     }

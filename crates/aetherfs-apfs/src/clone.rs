@@ -109,7 +109,7 @@ pub fn remove_tree_force(path: &Path) -> Result<(), ApfsError> {
     };
 
     if meta.file_type().is_symlink() || !meta.is_dir() {
-        if meta.permissions().readonly() {
+        if !meta.is_symlink() && meta.permissions().readonly() {
             let mut perms = meta.permissions();
             perms.set_mode(perms.mode() | 0o200);
             let _ = fs::set_permissions(path, perms);

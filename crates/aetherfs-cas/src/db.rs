@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::CasError;
 
-/// Current UTC timestamp as an RFC 3339 string.
-pub const CURRENT_SCHEMA_VERSION: i32 = 3;
+/// Latest supported SQLite metadata schema.
+pub const CURRENT_SCHEMA_VERSION: i32 = 5;
 
 fn default_json_array() -> String {
     "[]".to_string()
@@ -117,6 +117,19 @@ pub struct WorkspaceRepoRecord {
     pub env_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SnapshotBinding {
+    mode: String,
+    origin_path: String,
+    origin_git_dir: Option<String>,
+    base_commit: Option<String>,
+    current_branch: Option<String>,
+    env_id: Option<String>,
+    include_local: bool,
+    inherited_changes_json: String,
+    repos: Vec<WorkspaceRepoRecord>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -467,6 +480,7 @@ CREATE INDEX IF NOT EXISTS idx_apply_events_ws_id ON apply_events(ws_id);
 /// SQLite metadata store with WAL journaling and foreign key enforcement.
 pub struct MetaDb {
     conn: Connection,
+    session: Option<String>,
 }
 
 impl std::fmt::Debug for MetaDb {
@@ -476,6 +490,24 @@ impl std::fmt::Debug for MetaDb {
 }
 
 impl MetaDb {
+    /// Read the existing registry without creating a database or migrating it.
+    pub fn open_read_only(path: &Path) -> Result<Self, CasError> {
+        use rusqlite::OpenFlags;
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(Duration::from_secs(2))?;
+        let db = Self { conn, session: None };
+        let version = db.schema_version()?;
+        if version != CURRENT_SCHEMA_VERSION {
+            return Err(CasError::InvalidInput(format!(
+                "workspace registry schema {version} differs from {CURRENT_SCHEMA_VERSION}; use the matching afs version"
+            )));
+        }
+        Ok(db)
+    }
+
     /// Opens (creating if necessary) a SQLite database at `path`, applying migrations up to
     /// `CURRENT_SCHEMA_VERSION` and backing up non-empty older databases via `VACUUM INTO`.
     pub fn open(path: &Path) -> Result<Self, CasError> {
@@ -486,7 +518,7 @@ impl MetaDb {
         }
         let conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_millis(30_000))?;
-        let mut db = Self { conn };
+        let mut db = Self { conn, session: None };
 
         let user_version: i32 = db
             .conn
@@ -514,7 +546,7 @@ impl MetaDb {
     /// Opens an isolated in-memory metadata database at the latest schema version.
     pub fn open_in_memory() -> Result<Self, CasError> {
         let conn = Connection::open_in_memory()?;
-        let mut db = Self { conn };
+        let mut db = Self { conn, session: None };
         db.run_migrations()?;
         Ok(db)
     }
@@ -608,11 +640,67 @@ impl MetaDb {
                 CREATE TABLE rollback_commits (
                     ws_id TEXT PRIMARY KEY REFERENCES workspaces(ws_id) ON DELETE CASCADE,
                     op_id TEXT NOT NULL
-                );"
+                );",
             )?;
             tx.execute(
                 "INSERT INTO schema_migrations (version, name, applied_at) VALUES (3, 'v3_scratch_and_rollback', ?1)",
                 params![now_rfc3339()],
+            )?;
+        }
+        if user_version < 4 {
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS import_manifests (
+                    digest TEXT PRIMARY KEY, files TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS workspace_baselines (
+                    ws_id TEXT PRIMARY KEY REFERENCES workspaces(ws_id) ON DELETE CASCADE,
+                    digest TEXT NOT NULL REFERENCES import_manifests(digest), managed_artifacts INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_workspace_import ON workspace_baselines(digest);
+                CREATE TRIGGER IF NOT EXISTS release_import AFTER DELETE ON workspace_baselines
+                BEGIN
+                    DELETE FROM import_manifests WHERE digest=OLD.digest AND NOT EXISTS
+                        (SELECT 1 FROM workspace_baselines WHERE digest=OLD.digest);
+                END;
+                CREATE TABLE IF NOT EXISTS operation_origins (
+                    ws_id TEXT NOT NULL REFERENCES workspaces(ws_id) ON DELETE CASCADE,
+                    object_id TEXT NOT NULL, session_id TEXT,
+                    PRIMARY KEY (ws_id,object_id)
+                ) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS delivery_reviews (
+                    delivery_id TEXT PRIMARY KEY REFERENCES deliveries(delivery_id) ON DELETE CASCADE,
+                    review TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS deletion_commits (
+                    op_id TEXT PRIMARY KEY, ws_id TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS snapshot_bindings (
+                    snap_id TEXT PRIMARY KEY REFERENCES snapshots(snap_id) ON DELETE CASCADE,
+                    binding TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS snapshot_aliases (
+                    snap_id TEXT PRIMARY KEY REFERENCES snapshots(snap_id) ON DELETE CASCADE,
+                    owner TEXT NOT NULL REFERENCES snapshots(snap_id) ON DELETE RESTRICT,
+                    CHECK (snap_id != owner)
+                );
+                CREATE INDEX IF NOT EXISTS idx_alias_owner ON snapshot_aliases(owner);
+                CREATE TABLE IF NOT EXISTS env_manifests (
+                    env_id TEXT NOT NULL REFERENCES env_bases(env_id) ON DELETE CASCADE,
+                    path TEXT NOT NULL, signature TEXT NOT NULL,
+                    PRIMARY KEY(env_id, path)
+                ) WITHOUT ROWID;"
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, name, applied_at)
+                 VALUES (4, 'v4_baselines_and_manifests', ?1)",
+                [now_rfc3339()],
+            )?;
+        }
+        if user_version < 5 {
+            tx.execute_batch(crate::assets::SCHEMA)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version,name,applied_at)
+                 VALUES (5,'v5_project_assets',?1)", [now_rfc3339()],
             )?;
         }
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
@@ -678,6 +766,31 @@ impl MetaDb {
         Ok(())
     }
 
+    pub(crate) fn set_request_session(&mut self, session: &str) {
+        self.session = Some(session.to_owned());
+    }
+
+    fn record_origin(&self, ws_id: &str, id: &str) -> Result<(), CasError> {
+        self.conn.execute(
+            "INSERT INTO operation_origins VALUES (?1,?2,?3)",
+            params![ws_id, id, self.session],
+        )?;
+        Ok(())
+    }
+
+    /// Missing key = legacy/unknown, null = local host request. A session
+    /// identifies the operation initiator only, never authorship of live files.
+    pub fn operation_origins(
+        &self,
+        ws: &str,
+    ) -> Result<std::collections::BTreeMap<String, Option<String>>, CasError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT object_id,session_id FROM operation_origins WHERE ws_id=?1")?;
+        let rows = stmt.query_map([ws], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn connection(&self) -> &Connection {
         &self.conn
     }
@@ -687,10 +800,35 @@ impl MetaDb {
         Ok(self.conn.unchecked_transaction()?)
     }
 
-    pub fn snapshot_transaction(&self) -> Result<rusqlite::Transaction<'_>, CasError> {
+    pub fn write_transaction(&self) -> Result<rusqlite::Transaction<'_>, CasError> {
         Ok(rusqlite::Transaction::new_unchecked(
             &self.conn, rusqlite::TransactionBehavior::Immediate,
         )?)
+    }
+
+    pub fn snapshot_transaction(&self) -> Result<rusqlite::Transaction<'_>, CasError> {
+        self.write_transaction()
+    }
+
+    pub fn insert_staged_blobs(
+        &self,
+        records: impl Iterator<Item = BlobRecord>,
+    ) -> Result<(), CasError> {
+        let mut stmt = self.conn.prepare(
+            "INSERT INTO blobs (hash, logical_bytes, allocated_bytes, compressed, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(hash) DO NOTHING",
+        )?;
+        for row in records {
+            stmt.execute(params![
+                row.hash,
+                row.logical_bytes,
+                row.allocated_bytes,
+                row.compressed,
+                row.created_at
+            ])?;
+        }
+        Ok(())
     }
 
     // ---- blobs ----
@@ -735,6 +873,37 @@ impl MetaDb {
     }
 
     // ---- env_bases ----
+
+    pub(crate) fn env_signature(&self, id: &str, path: &str) -> Result<Option<String>, CasError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT signature FROM env_manifests WHERE env_id=?1 AND path=?2",
+                [id, path],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn seal_env(
+        &self,
+        rec: &EnvBaseRecord,
+        fresh: bool,
+        entries: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), CasError> {
+        let tx = self.unchecked_transaction()?;
+        if fresh {
+            self.insert_env_base(rec)?;
+        }
+        {
+            let mut stmt = tx.prepare("INSERT INTO env_manifests VALUES (?1,?2,?3)")?;
+            for (path, signature) in entries {
+                stmt.execute([&rec.env_id, path, signature])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
 
     pub fn insert_env_base(&self, rec: &EnvBaseRecord) -> Result<(), CasError> {
         self.conn.execute(
@@ -968,7 +1137,73 @@ impl MetaDb {
         )? > 0)
     }
 
+    pub fn managed_artifacts(&self, id: &str) -> Result<bool, CasError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT managed_artifacts FROM workspace_baselines WHERE ws_id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(true))
+    }
+
+    pub fn save_workspace_baseline(
+        &self,
+        id: &str,
+        files: &str,
+        managed: bool,
+    ) -> Result<(), CasError> {
+        let digest = crate::hash_bytes(files.as_bytes());
+        let tx = self.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO import_manifests VALUES (?1, ?2)",
+            [digest.as_str(), files],
+        )?;
+        tx.execute(
+            "INSERT INTO workspace_baselines VALUES (?1, ?2, ?3)",
+            params![id, digest, managed],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn workspace_baseline(&self, id: &str) -> Result<Option<String>, CasError> {
+        Ok(self.conn.query_row("SELECT files FROM workspace_baselines JOIN import_manifests USING (digest) WHERE ws_id=?1",
+            [id], |row| row.get(0)).optional()?)
+    }
+
+    pub fn imported_env_files(&self, id: &str) -> Result<Vec<(String, String)>, CasError> {
+        if self.env_signature(id, "")?.is_none() {
+            return Err(CasError::NotFound(format!("dependency manifest {id}")));
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path,signature FROM env_manifests WHERE env_id=?1 AND path<>''")?;
+        let rows = stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn deletion_committed(&self, ws_id: &str, op: &str) -> Result<bool, CasError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM deletion_commits WHERE op_id=?1 AND ws_id=?2)",
+            [op, ws_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn finish_deletion(&self, op: &str) -> Result<(), CasError> {
+        self.conn
+            .execute("DELETE FROM deletion_commits WHERE op_id=?1", [op])?;
+        Ok(())
+    }
+
     pub fn delete_workspace(&self, ws_id: &str) -> Result<bool, CasError> {
+        self.delete_workspace_recorded(ws_id, None)
+    }
+
+    pub fn delete_workspace_recorded(&self, ws_id: &str, op: Option<&str>) -> Result<bool, CasError> {
         let tx = self.unchecked_transaction()?;
         tx.execute(
             "DELETE FROM apply_plans WHERE ws_id = ?1 OR delivery_id IN (SELECT delivery_id FROM deliveries WHERE ws_id = ?1)",
@@ -993,6 +1228,7 @@ impl MetaDb {
             "DELETE FROM snapshot_entries WHERE snap_id IN (SELECT snap_id FROM snapshots WHERE ws_id = ?1)",
             params![ws_id],
         )?;
+        tx.execute("DELETE FROM snapshot_aliases WHERE snap_id IN (SELECT snap_id FROM snapshots WHERE ws_id = ?1)", [ws_id])?;
         tx.execute("DELETE FROM snapshots WHERE ws_id = ?1", params![ws_id])?;
         tx.execute("DELETE FROM artifacts WHERE ws_id = ?1", params![ws_id])?;
         tx.execute("DELETE FROM apply_events WHERE ws_id = ?1", params![ws_id])?;
@@ -1015,6 +1251,9 @@ impl MetaDb {
             ),
             params![ws_id, now_rfc3339()],
         )?;
+        if let Some(op) = op {
+            tx.execute("INSERT INTO deletion_commits VALUES (?1,?2)", [op,ws_id])?;
+        }
         tx.commit()?;
         Ok(removed)
     }
@@ -1086,12 +1325,34 @@ impl MetaDb {
         collect_rows(rows)
     }
 
+    // Only identical manifests within one workspace share storage. Aliases
+    // point directly to an owner so reads never depend on a chain of ancestors.
+    pub fn manifest_owner(&self, id: &str) -> Result<String, CasError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE((SELECT owner FROM snapshot_aliases WHERE snap_id=?1),?1)",
+            [id],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Even an empty Git manifest distinguishes a complete snapshot from a legacy file-only one.
     pub fn git_manifest(&self, snap_id: &str) -> Result<Option<Vec<SnapshotEntry>>, CasError> {
-        let json: Option<String> = self.conn.query_row(
-            "SELECT manifest FROM snapshot_git WHERE snap_id = ?1", [snap_id], |row| row.get(0),
-        ).optional()?;
-        Ok(json.map(|v| serde_json::from_str(&v)).transpose()?)
+        let json: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT manifest FROM snapshot_git WHERE snap_id = ?1",
+                [self.manifest_owner(snap_id)?],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut entries: Option<Vec<SnapshotEntry>> =
+            json.map(|v| serde_json::from_str(&v)).transpose()?;
+        if let Some(rows) = entries.as_mut() {
+            for row in rows {
+                row.snap_id = snap_id.to_owned();
+            }
+        }
+        Ok(entries)
     }
 
     pub fn scratch_identity(&self, ws_id: &str) -> Result<Option<String>, CasError> {
@@ -1124,11 +1385,97 @@ impl MetaDb {
         Ok(self.snapshot_scratch_policy(snap_id)?.unwrap_or(false))
     }
 
+    fn capture_binding(&self, rec: &SnapshotRecord) -> Result<(), CasError> {
+        let ws = self
+            .get_workspace(&rec.ws_id)?
+            .ok_or_else(|| CasError::NotFound(format!("workspace {}", rec.ws_id)))?;
+        self.conn.execute(
+            "INSERT INTO snapshot_assets(snap_id,asset_id)
+             SELECT ?1,asset_id FROM workspace_assets WHERE ws_id=?2", [&rec.snap_id,&rec.ws_id])?;
+        let binding = SnapshotBinding {
+            mode: ws.mode,
+            origin_path: ws.origin_path,
+            origin_git_dir: ws.origin_git_dir,
+            base_commit: ws.base_commit,
+            current_branch: ws.current_branch,
+            env_id: ws.env_id,
+            include_local: ws.include_local,
+            inherited_changes_json: ws.inherited_changes_json,
+            repos: self.list_workspace_repos(&rec.ws_id)?,
+        };
+        self.conn.execute(
+            "INSERT INTO snapshot_bindings VALUES (?1,?2)",
+            params![rec.snap_id, serde_json::to_string(&binding)?],
+        )?;
+        Ok(())
+    }
+
+    /// Apply only snapshot-owned fields. Names, project membership, TTL and
+    /// workspace identity belong to the destination, not the archived tree.
+    pub fn restore_binding(
+        &self,
+        ws: &mut WorkspaceRecord,
+        id: &str,
+    ) -> Result<Vec<WorkspaceRepoRecord>, CasError> {
+        let json: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT binding FROM snapshot_bindings WHERE snap_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(json) = json else {
+            // Pre-v4: the Git manifest proves membership but not new bindings.
+            // Retain only bindings which predate the snapshot and have a HEAD.
+            let snap = self
+                .get_snapshot(id)?
+                .ok_or_else(|| CasError::NotFound(id.to_owned()))?;
+            let git = self.git_manifest(id)?.unwrap_or_default();
+            let mut repos = self.list_workspace_repos(&ws.ws_id)?;
+            repos.retain(|r| {
+                let head = if r.rel_path == "." {
+                    ".git/HEAD".to_owned()
+                } else {
+                    format!("{}/.git/HEAD", r.rel_path)
+                };
+                r.created_at <= snap.created_at && git.iter().any(|e| e.rel_path == head)
+            });
+            return Ok(repos);
+        };
+        let saved: SnapshotBinding = serde_json::from_str(&json)?;
+        ws.mode = saved.mode;
+        ws.origin_path = saved.origin_path;
+        ws.origin_git_dir = saved.origin_git_dir;
+        ws.base_commit = saved.base_commit;
+        ws.current_branch = saved.current_branch;
+        ws.env_id = saved.env_id;
+        ws.include_local = saved.include_local;
+        ws.inherited_changes_json = saved.inherited_changes_json;
+        Ok(saved.repos)
+    }
+
     pub fn save_restored_workspace(
-        &self, ws: &WorkspaceRecord, identity: Option<&str>, rollback_op: Option<&str>,
+        &self,
+        ws: &WorkspaceRecord,
+        identity: Option<&str>,
+        rollback_op: Option<&str>,
     ) -> Result<(), CasError> {
         let tx = self.unchecked_transaction()?;
-        if !self.update_workspace(ws)? {
+        let mut updated = ws.clone();
+        if let Some(id) = ws.head_snapshot_id.as_deref() {
+            let repos = self.restore_binding(&mut updated, id)?;
+            self.restore_asset_bindings(&ws.ws_id, id)?;
+            if updated.mode == "git" {
+                updated.current_branch.clone_from(&ws.current_branch);
+            }
+            tx.execute("DELETE FROM workspace_repos WHERE ws_id=?1", [&ws.ws_id])?;
+            for mut repo in repos {
+                repo.ws_id.clone_from(&ws.ws_id);
+                self.insert_workspace_repo(&repo)?;
+            }
+        }
+        if !self.update_workspace(&updated)? {
             return Err(CasError::NotFound(format!("workspace {}", ws.ws_id)));
         }
         self.set_scratch_identity(&ws.ws_id, identity)?;
@@ -1167,6 +1514,18 @@ impl MetaDb {
         git: &[SnapshotEntry],
         managed_scratch: Option<bool>,
     ) -> Result<(), CasError> {
+        self.commit_manifest(tx, rec, entries, git, managed_scratch, None)
+    }
+
+    pub fn commit_manifest(
+        &self,
+        tx: rusqlite::Transaction<'_>,
+        rec: &SnapshotRecord,
+        entries: &[SnapshotEntry],
+        git: &[SnapshotEntry],
+        managed_scratch: Option<bool>,
+        shared_parent: Option<&str>,
+    ) -> Result<(), CasError> {
         tx.execute(
             "INSERT INTO snapshots (snap_id, ws_id, parent_snap_id, message, file_count, total_logical_bytes, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -1181,18 +1540,46 @@ impl MetaDb {
             ],
         )?;
         if let Some(managed) = managed_scratch {
-            if managed && entries.iter().chain(git).any(|e| e.scope == "work" &&
-                (e.rel_path == "scratch" || e.rel_path.starts_with("scratch/"))) {
-                return Err(CasError::InvalidInput("scratch conflicts with snapshot data".into()));
+            if managed
+                && entries.iter().chain(git).any(|e| {
+                    e.scope == "work"
+                        && (e.rel_path == "scratch" || e.rel_path.starts_with("scratch/"))
+                })
+            {
+                return Err(CasError::InvalidInput(
+                    "scratch conflicts with snapshot data".into(),
+                ));
             }
-            tx.execute("INSERT INTO snapshot_scratch (snap_id, managed) VALUES (?1, ?2)",
-                params![rec.snap_id, managed])?;
+            tx.execute(
+                "INSERT INTO snapshot_scratch (snap_id, managed) VALUES (?1, ?2)",
+                params![rec.snap_id, managed],
+            )?;
         }
-        self.write_entries(&tx, &rec.snap_id, entries)?;
-        tx.execute(
-            "INSERT INTO snapshot_git (snap_id, manifest) VALUES (?1, ?2)",
-            params![rec.snap_id, serde_json::to_string(git)?],
-        )?;
+        self.capture_binding(rec)?;
+        self.record_origin(&rec.ws_id, &rec.snap_id)?;
+        if let Some(parent) = shared_parent {
+            let owner = self.manifest_owner(parent)?;
+            if rec.parent_snap_id.as_deref() != Some(parent)
+                || !self.has_snapshot_git(&owner)?
+                || self
+                    .get_snapshot(&owner)?
+                    .is_none_or(|s| s.ws_id != rec.ws_id)
+            {
+                return Err(CasError::InvalidInput(
+                    "invalid shared snapshot parent".into(),
+                ));
+            }
+            tx.execute(
+                "INSERT INTO snapshot_aliases VALUES (?1, ?2)",
+                [&rec.snap_id, &owner],
+            )?;
+        } else {
+            self.write_entries(&tx, &rec.snap_id, entries)?;
+            tx.execute(
+                "INSERT INTO snapshot_git (snap_id, manifest) VALUES (?1, ?2)",
+                params![rec.snap_id, serde_json::to_string(git)?],
+            )?;
+        }
         let updated = tx.execute(
             "UPDATE workspaces SET head_snapshot_id = ?2, updated_at = ?3 WHERE ws_id = ?1",
             params![rec.ws_id, rec.snap_id, rec.created_at],
@@ -1207,9 +1594,23 @@ impl MetaDb {
     pub fn has_snapshot_git(&self, snap_id: &str) -> Result<bool, CasError> {
         Ok(self
             .conn
-            .query_row("SELECT 1 FROM snapshot_git WHERE snap_id = ?1", params![snap_id], |_| Ok(()))
+            .query_row("SELECT 1 FROM snapshot_git WHERE snap_id = ?1", params![self.manifest_owner(snap_id)?], |_| Ok(()))
             .optional()?
             .is_some())
+    }
+
+    fn require_private_manifest(&self, id: &str) -> Result<(), CasError> {
+        let shared: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM snapshot_aliases WHERE snap_id=?1 OR owner=?1)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if shared {
+            return Err(CasError::InvalidInput(format!(
+                "shared snapshot {id} is immutable"
+            )));
+        }
+        Ok(())
     }
 
     /// Inserts a `snapshot_git` manifest row for an existing snapshot without touching workspace HEAD.
@@ -1218,6 +1619,7 @@ impl MetaDb {
         snap_id: &str,
         manifest: &[SnapshotEntry],
     ) -> Result<(), CasError> {
+        self.require_private_manifest(snap_id)?;
         self.conn.execute(
             "INSERT INTO snapshot_git (snap_id, manifest) VALUES (?1, ?2)
              ON CONFLICT(snap_id) DO UPDATE SET manifest = excluded.manifest",
@@ -1229,7 +1631,8 @@ impl MetaDb {
     pub fn list_legacy_snapshot_ids(&self, ws_id: &str) -> Result<Vec<String>, CasError> {
         let mut stmt = self.conn.prepare(
             "SELECT s.snap_id FROM snapshots s
-             LEFT JOIN snapshot_git g ON g.snap_id = s.snap_id
+             LEFT JOIN snapshot_aliases a ON a.snap_id=s.snap_id
+             LEFT JOIN snapshot_git g ON g.snap_id = COALESCE(a.owner, s.snap_id)
              WHERE s.ws_id = ?1 AND g.snap_id IS NULL
              ORDER BY s.created_at, s.snap_id",
         )?;
@@ -1239,10 +1642,36 @@ impl MetaDb {
 
     pub fn delete_snapshot(&self, snap_id: &str) -> Result<bool, CasError> {
         let tx = self.unchecked_transaction()?;
+        let successor: Option<String> = tx
+            .query_row(
+                "SELECT snap_id FROM snapshot_aliases WHERE owner=?1 ORDER BY snap_id LIMIT 1",
+                [snap_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(next) = successor {
+            tx.execute("DELETE FROM snapshot_aliases WHERE snap_id=?1", [&next])?;
+            tx.execute(
+                "UPDATE snapshot_aliases SET owner=?1 WHERE owner=?2",
+                [&next, snap_id],
+            )?;
+            tx.execute(
+                "UPDATE snapshot_entries SET snap_id=?1 WHERE snap_id=?2",
+                [&next, snap_id],
+            )?;
+            tx.execute(
+                "UPDATE snapshot_git SET snap_id=?1 WHERE snap_id=?2",
+                [&next, snap_id],
+            )?;
+        }
         tx.execute("DELETE FROM snapshot_git WHERE snap_id = ?1", [snap_id])?;
         tx.execute(
             "DELETE FROM snapshot_entries WHERE snap_id = ?1",
             params![snap_id],
+        )?;
+        tx.execute(
+            "DELETE FROM operation_origins WHERE object_id=?1",
+            [snap_id],
         )?;
         let removed = tx.execute("DELETE FROM snapshots WHERE snap_id = ?1", params![snap_id])? > 0;
         tx.commit()?;
@@ -1252,6 +1681,7 @@ impl MetaDb {
     // ---- snapshot_entries ----
 
     pub fn insert_snapshot_entry(&self, entry: &SnapshotEntry) -> Result<(), CasError> {
+        self.require_private_manifest(&entry.snap_id)?;
         self.conn.execute(
             "INSERT INTO snapshot_entries (snap_id, scope, rel_path, kind, blob_hash, symlink_target, mode, size_bytes, mtime_secs, mtime_nanos)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
@@ -1285,6 +1715,7 @@ impl MetaDb {
         entries: &[SnapshotEntry],
     ) -> Result<(), CasError> {
         let tx = self.unchecked_transaction()?;
+        self.require_private_manifest(snap_id)?;
         self.write_entries(&tx, snap_id, entries)?;
         tx.commit()?;
         Ok(())
@@ -1331,10 +1762,11 @@ impl MetaDb {
                 &format!(
                     "{SNAPSHOT_ENTRY_SELECT} WHERE snap_id = ?1 AND scope = ?2 AND rel_path = ?3"
                 ),
-                params![snap_id, scope, rel_path],
+                params![self.manifest_owner(snap_id)?, scope, rel_path],
                 row_to_snapshot_entry,
             )
             .optional()
+            .map(|row| row.map(|mut e| { e.snap_id = snap_id.to_owned(); e }))
             .map_err(CasError::from)
     }
 
@@ -1345,19 +1777,29 @@ impl MetaDb {
     ) -> Result<Vec<SnapshotEntry>, CasError> {
         let sql = match scope {
             Some(_) => {
-                format!("{SNAPSHOT_ENTRY_SELECT} WHERE snap_id = ?1 AND scope = ?2 ORDER BY scope, rel_path")
+                format!(
+                    "{SNAPSHOT_ENTRY_SELECT} WHERE snap_id = ?1 AND scope = ?2 ORDER BY scope, rel_path"
+                )
             }
             None => format!("{SNAPSHOT_ENTRY_SELECT} WHERE snap_id = ?1 ORDER BY scope, rel_path"),
         };
         let mut stmt = self.conn.prepare(&sql)?;
+        let owner = self.manifest_owner(snap_id)?;
         let rows = match scope {
-            Some(s) => stmt.query_map(params![snap_id, s], row_to_snapshot_entry)?,
-            None => stmt.query_map(params![snap_id], row_to_snapshot_entry)?,
+            Some(s) => stmt.query_map(params![owner, s], row_to_snapshot_entry)?,
+            None => stmt.query_map(params![owner], row_to_snapshot_entry)?,
         };
-        collect_rows(rows)
+        let mut records = collect_rows(rows)?;
+        if owner != snap_id {
+            for row in &mut records {
+                row.snap_id = snap_id.to_owned();
+            }
+        }
+        Ok(records)
     }
 
     pub fn delete_snapshot_entries(&self, snap_id: &str) -> Result<usize, CasError> {
+        self.require_private_manifest(snap_id)?;
         Ok(self.conn.execute(
             "DELETE FROM snapshot_entries WHERE snap_id = ?1",
             params![snap_id],
@@ -1544,6 +1986,10 @@ impl MetaDb {
     pub fn referenced_env_ids(&self) -> Result<HashSet<String>, CasError> {
         let mut set = HashSet::new();
         for sql in [
+            "SELECT DISTINCT json_extract(binding, '$.env_id') FROM snapshot_bindings
+             WHERE json_extract(binding, '$.env_id') IS NOT NULL",
+            "SELECT DISTINCT json_extract(r.value, '$.env_id') FROM snapshot_bindings,
+             json_each(binding,'$.repos') r WHERE json_extract(r.value, '$.env_id') IS NOT NULL",
             "SELECT DISTINCT env_id FROM workspaces WHERE env_id IS NOT NULL AND state != 'removed'",
             "SELECT DISTINCT wr.env_id FROM workspace_repos wr JOIN workspaces w ON w.ws_id = wr.ws_id WHERE wr.env_id IS NOT NULL AND w.state != 'removed'",
             "SELECT DISTINCT substr(blob_hash, 5, instr(substr(blob_hash, 5), ':') - 1)
@@ -1568,6 +2014,8 @@ impl MetaDb {
         for sql in [
             "SELECT DISTINCT wr.base_commit FROM workspace_repos wr JOIN workspaces w ON w.ws_id = wr.ws_id WHERE w.state != 'removed'",
             "SELECT DISTINCT base_commit FROM delivery_repos",
+            "SELECT DISTINCT json_extract(r.value, '$.base_commit') FROM snapshot_bindings,
+             json_each(binding, '$.repos') r",
         ] {
             let mut stmt = self.conn.prepare(sql)?;
             let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
@@ -2064,7 +2512,7 @@ impl MetaDb {
                 rec.kind, rec.summary, rec.blob_hash, rec.size_bytes, rec.created_at
             ],
         )?;
-        Ok(())
+        self.record_origin(&rec.ws_id, &rec.version_id)
     }
 
     pub fn get_artifact_version(&self, version_id: &str) -> Result<Option<ArtifactVersionRecord>, CasError> {
@@ -2133,6 +2581,22 @@ impl MetaDb {
         repos: &[DeliveryRepoRecord],
         artifacts: &[DeliveryArtifactRecord],
     ) -> Result<(), CasError> {
+        self.insert_reviewed_delivery(delivery, repos, artifacts, "[]")
+    }
+
+    pub fn delivery_review(&self, id: &str) -> Result<Option<String>, CasError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT review FROM delivery_reviews WHERE delivery_id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn insert_reviewed_delivery(&self, delivery: &DeliveryRecord, repos: &[DeliveryRepoRecord],
+        artifacts: &[DeliveryArtifactRecord], review: &str) -> Result<(), CasError> {
         let tx = self.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO deliveries (delivery_id, ws_id, snapshot_id, title, summary, evidence_json, status, created_at)
@@ -2142,6 +2606,8 @@ impl MetaDb {
                 delivery.summary, delivery.evidence_json, delivery.status, delivery.created_at
             ],
         )?;
+        self.record_origin(&delivery.ws_id, &delivery.delivery_id)?;
+        tx.execute("INSERT INTO delivery_reviews VALUES (?1,?2)", [&delivery.delivery_id, review])?;
         for r in repos {
             tx.execute(
                 "INSERT INTO delivery_repos (delivery_id, rel_path, origin_path, base_commit, head_commit, candidate_commit, candidate_bundle_path, had_uncommitted, commits_ahead, changed_files_json, target_branch)

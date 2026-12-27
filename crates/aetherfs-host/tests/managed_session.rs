@@ -110,6 +110,9 @@ fn session_serves_allowlist_and_rejects_forged_cross_and_destructive() {
     assert!(ctx_val.ok, "context failed: {:?}", ctx_val.error);
     assert_eq!(ctx_val.data.unwrap()["ws_id"], fx.ws_id);
 
+    let fast = client.call("status", json!({"quick":true})).unwrap().data.unwrap();
+    assert_eq!(fast["workspace_count"], 1);
+    assert_eq!(fast["workspaces"][0]["ws_id"], fx.ws_id);
     let status_val = client.call("status", json!({})).unwrap();
     assert!(status_val.ok);
     assert_eq!(status_val.data.unwrap()["workspace"]["ws_id"], fx.ws_id);
@@ -142,6 +145,12 @@ fn session_serves_allowlist_and_rejects_forged_cross_and_destructive() {
         .unwrap();
     assert!(del_resp.ok, "delivery_create failed: {:?}", del_resp.error);
 
+    let origins = fx.mgr.workspace_detail(&fx.ws_id).unwrap().operation_origins;
+    for prefix in ["snap-", "del-", "ver-"] {
+        assert!(origins.iter().any(|(key,id)| key.starts_with(prefix) && id.as_deref()==Some(session.session_id())));
+    }
+    let external = fx.mgr.checkpoint(&fx.ws_id, None).unwrap().snapshot.snap_id;
+    assert_eq!(fx.mgr.workspace_detail(&fx.ws_id).unwrap().operation_origins[&external], None);
     let forged = HostClient::new(&sock, "0".repeat(64));
     let resp = forged.call("context", json!({})).unwrap();
     assert!(!resp.ok && resp.exit_code == 3);
@@ -381,4 +390,53 @@ fn host_error_conversions_preserve_codes() {
     let e = HostError::Usage("bad".into());
     assert_eq!(e.exit_code(), 2);
     assert_eq!(e.code(), "USAGE_ERROR");
+}
+
+#[test]
+fn single_writer_does_not_block_sibling_delivery_or_checkpoint() {
+    use aetherfs_workspace::{DeliveryApplyDryRunRequest, DeliveryCreateRequest};
+    let fx = setup();
+    let start = || ManagedHostSession::start(fx.home.clone(), fx.ws_id.clone(), "generic".into());
+    let first = start().unwrap();
+    let err = start().unwrap_err();
+    assert_eq!(err.code(), "WORKSPACE_BUSY");
+    let paths = fx.mgr.workspace_paths(&fx.ws_id).unwrap();
+    assert_eq!(
+        read_live_session(&paths.root).unwrap().session_id,
+        first.session_id()
+    );
+    fx.mgr.checkpoint(&fx.ws_id, None).unwrap();
+    assert!(fx.mgr.dehydrate(&fx.ws_id).is_err());
+    let sibling = fx.mgr.workspace_paths(&fx.sibling_ws_id).unwrap();
+    fs::write(sibling.work.join("README.md"), "independent").unwrap();
+    let frozen = fx
+        .mgr
+        .delivery_create(DeliveryCreateRequest {
+            ws_id: fx.sibling_ws_id.clone(),
+            title: "parallel".into(),
+            summary: None,
+            evidence: vec![],
+            commit_message: None,
+            branch: None,
+        })
+        .unwrap();
+    let id = frozen.delivery.delivery_id;
+    let preview = fx
+        .mgr
+        .apply_delivery_dry_run(DeliveryApplyDryRunRequest {
+            delivery_id: id.clone(),
+            branch: None,
+            target_dir: None,
+        })
+        .unwrap();
+    let plan = preview.plan_id.unwrap();
+    assert!(fx.mgr.apply_delivery_confirm(&id, &plan).unwrap().applied);
+    assert!(
+        fx.mgr
+            .apply_delivery_confirm(&id, &plan)
+            .unwrap()
+            .already_applied
+    );
+    first.close();
+    start().unwrap().close();
 }

@@ -33,8 +33,8 @@ impl WorkspaceManager {
             return Err(WorkspaceError::PolicyRefusal {
                 code: "WORKSPACE_DEHYDRATED",
                 message: format!("cannot apply from workspace in `{}` state", ws.state),
-                recovery: format!("Run `afs rehydrate {}` first", ws.ws_id),
-                next_command: Some(format!("afs rehydrate {}", ws.ws_id)),
+                recovery: format!("Run `afs rehydrate --ws {}` first", ws.ws_id),
+                next_command: Some(format!("afs rehydrate --ws {}", ws.ws_id)),
             });
         }
 
