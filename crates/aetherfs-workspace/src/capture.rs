@@ -159,28 +159,72 @@ impl WorkspaceManager {
         &self, work: &Path, outputs: &Path, expected: &[SnapshotEntry], skip_scratch: bool,
     ) -> Result<(), WorkspaceError> {
         let live = self.scan_entries(work, outputs, None, &[], skip_scratch)?;
-        if live.len() != expected.len() {
-            return Err(refuse("WORKSPACE_CHANGED", work));
-        }
+        self.compare_manifest(&live, expected, false)
+    }
+
+    pub(crate) fn verify_restored_entries(
+        &self, work: &Path, outputs: &Path, expected: &[SnapshotEntry],
+    ) -> Result<(), WorkspaceError> {
+        let restored = self.scan_entries(work, outputs, None, &[], false)?;
+        self.compare_manifest(&restored, expected, true)
+    }
+
+    fn compare_manifest(
+        &self, live: &[SnapshotEntry], expected: &[SnapshotEntry], restored: bool,
+    ) -> Result<(), WorkspaceError> {
+        // Report the first differing entry, not the random staging directory.
+        // Never expose file contents, hashes or symlink targets in the message.
+        let mismatch = |entry: &SnapshotEntry, reason: &str| WorkspaceError::PolicyRefusal {
+            code: if restored { "SNAPSHOT_RESTORE_MISMATCH" } else { "WORKSPACE_CHANGED" },
+            message: format!("{}/{}: {reason}", entry.scope, entry.rel_path),
+            recovery: if restored {
+                "The restored copy differs from its checkpoint. Keep the checkpoint and inspect the indicated entry.".into()
+            } else {
+                "Wait for writers to finish and retry the checkpoint.".into()
+            },
+            next_command: None,
+        };
         for (a, b) in live.iter().zip(expected.iter()) {
+            if a.scope != b.scope || a.rel_path != b.rel_path {
+                return Err(if (&a.scope, &a.rel_path) < (&b.scope, &b.rel_path) {
+                    mismatch(a, "unexpected entry")
+                } else {
+                    mismatch(b, "missing entry")
+                });
+            }
+            if a.kind != b.kind {
+                return Err(mismatch(b, "file type differs"));
+            }
             let expected_hash = match b.blob_hash.as_deref() {
-                Some(h) => match self.expected_content_hash(h) {
-                    Ok(hex) => Some(hex),
-                    Err(_) => return Err(refuse("WORKSPACE_CHANGED", work)),
-                },
+                Some(h) => Some(self.expected_content_hash(h)
+                    .map_err(|_| mismatch(b, "cannot verify stored content"))?),
                 None => None,
             };
-            if a.scope != b.scope || a.rel_path != b.rel_path || a.kind != b.kind
-                || a.blob_hash != expected_hash || a.symlink_target != b.symlink_target
-                // Symlink creation permissions depend on the caller's umask.
-                // For library mounts, exact target and sealed root identity matter.
-                || (a.mode != b.mode && !(a.kind == "symlink" && a.symlink_target.as_ref()
-                    .is_some_and(|t| Path::new(t).starts_with(self.home().assets_dir()))))
-                || (a.kind == "file" &&
-                    (a.mtime_secs, a.mtime_nanos) != (b.mtime_secs, b.mtime_nanos))
-            {
-                return Err(refuse("WORKSPACE_CHANGED", work));
+            if a.blob_hash != expected_hash {
+                return Err(mismatch(b, "file contents differ"));
             }
+            if a.symlink_target != b.symlink_target {
+                return Err(mismatch(b, "symlink target differs"));
+            }
+            // Live library mounts may be created by another caller. A restored
+            // tree, including its mount links, must match the saved modes.
+            let live_mount = !restored && a.kind == "symlink" && a.symlink_target.as_ref()
+                .is_some_and(|t| Path::new(t).starts_with(self.home().assets_dir()));
+            if a.mode != b.mode && !live_mount {
+                return Err(mismatch(b, &format!("{} mode differs (expected {:04o}, found {:04o})",
+                    b.kind, b.mode, a.mode)));
+            }
+            if a.kind == "file"
+                && (a.mtime_secs, a.mtime_nanos) != (b.mtime_secs, b.mtime_nanos)
+            {
+                return Err(mismatch(b, "modification time differs"));
+            }
+        }
+        if let Some(e) = expected.get(live.len()) {
+            return Err(mismatch(e, "missing entry"));
+        }
+        if let Some(e) = live.get(expected.len()) {
+            return Err(mismatch(e, "unexpected entry"));
         }
         Ok(())
     }

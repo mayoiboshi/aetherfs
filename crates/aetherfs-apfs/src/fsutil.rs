@@ -1,10 +1,30 @@
 use std::fs;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::Path;
 
 use crate::ApfsError;
+
+/// Darwin applies the process umask to newly created symlinks. Restore the
+/// link inode's saved mode without following the target or changing umask.
+pub fn symlink_with_mode(target: &Path, link: &Path, mode: u32) -> std::io::Result<()> {
+    symlink(target, link)?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_SYMLINK | libc::O_NONBLOCK)
+        .open(link)?;
+    let meta = file.metadata()?;
+    if !meta.is_symlink() {
+        return Err(std::io::Error::other("expected a symbolic link"));
+    }
+    let saved = mode & 0o7777;
+    if meta.permissions().mode() & 0o7777 != saved {
+        // A path-based set_permissions would chmod the target.
+        file.set_permissions(fs::Permissions::from_mode(saved))?;
+    }
+    Ok(())
+}
 
 /// Creates the Spotlight exclusion marker `.metadata_never_index` inside `dir`.
 pub fn write_metadata_never_index(dir: &Path) -> Result<(), ApfsError> {

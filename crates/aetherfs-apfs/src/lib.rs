@@ -24,7 +24,7 @@ pub use backend::{ApfsBackend, StorageBackend};
 pub use clone::{clone_dir_writable, clone_path, remove_tree_force};
 pub use compress::{CompressedBlobStats, compress_file_to_readonly};
 pub use error::ApfsError;
-pub use fsutil::{OperationLock, atomic_write_file, fsync_dir, sync_object, try_operation_lock, write_metadata_never_index};
+pub use fsutil::{OperationLock, atomic_write_file, fsync_dir, symlink_with_mode, sync_object, try_operation_lock, write_metadata_never_index};
 pub use usage::{TreeUsage, measure_tree_usage};
 pub use volume::{is_apfs, same_volume, volume_id};
 

@@ -979,7 +979,14 @@ impl WorkspaceManager {
                         if fs::symlink_metadata(&dst).is_ok() {
                             remove_tree_force(&dst)?;
                         }
-                        symlink(target, &dst)?;
+                        aetherfs_apfs::symlink_with_mode(Path::new(target), &dst, e.mode as u32)
+                            .map_err(|err| WorkspaceError::PolicyRefusal {
+                                code: "SYMLINK_RESTORE_FAILED",
+                                message: format!("Cannot restore link {}/{} (mode {:04o}): {err}",
+                                    e.scope, e.rel_path, e.mode),
+                                recovery: "Check the saved link and its parent folder. The link target was not modified.".into(),
+                                next_command: None,
+                            })?;
                     }
                 }
                 _ => {}
@@ -998,7 +1005,7 @@ impl WorkspaceManager {
             let p = safe_join_rel(base, &e.rel_path)?;
             fs::set_permissions(&p, fs::Permissions::from_mode(e.mode.max(0) as u32))?;
         }
-        self.verify_entries(work_dst, outputs_dst, &entries, false)?;
+        self.verify_restored_entries(work_dst, outputs_dst, &entries)?;
         crate::git_util::check_git_layout(work_dst)?;
         Ok(entries.len())
     }

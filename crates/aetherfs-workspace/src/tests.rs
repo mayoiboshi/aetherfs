@@ -10,6 +10,7 @@ use tempfile::TempDir;
 use crate::*;
 
 mod safety;
+mod symlink_restore;
 mod assets;
 mod scratch_safety;
 mod delivery_safety;
