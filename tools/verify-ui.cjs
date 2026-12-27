@@ -64,7 +64,8 @@ async function main() {
   // Exercise the real open API while keeping Finder out of the test fixture.
   const uiDir = join(base,'ui')
   fs.mkdirSync(uiDir)
-  fs.writeFileSync(join(uiDir,'open'), '#!/bin/sh\nprintf "%s" "$1" > "$HOME/finder-target"\n', {mode:0o755})
+  // Only publish a complete result. Creation and the first write can race the observer.
+  fs.writeFileSync(join(uiDir,'open'), '#!/bin/sh\ntmp="$HOME/finder-target.$$"\nprintf "%s" "$1" > "$tmp" && /bin/mv "$tmp" "$HOME/finder-target"\n', {mode:0o755})
   const relativeHome=process.argv.includes('--alias')?'../alias/home':'../home'
   server = spawn(afs,['--home',relativeHome,'--json','ui','--port','0'],{
     env:{...env,PATH:uiDir+':'+env.PATH},cwd:uiDir
