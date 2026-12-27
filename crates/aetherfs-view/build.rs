@@ -31,6 +31,17 @@ fn main() {
         html = html.replacen(&slot, &source, 1);
     }
     assert!(!html.contains("/* include:"), "unresolved UI asset");
+    if cfg!(feature = "dev-instance") {
+        // Apply the channel only to bundled UI copy. User data is loaded later.
+        html = html.replace("AetherFS —", "AetherFS DEV —")
+            .replace(">AetherFS</div>", ">AetherFS DEV</div>")
+            .replace("登录 AetherFS 控制台", "登录 AetherFS DEV")
+            .replace("Sign In to AetherFS", "Sign In to AetherFS DEV")
+            .replace("设置本机控制台账号", "设置开发版账号 · DEV")
+            .replace("Set Up Local Console Account", "Set Up Development Account · DEV")
+            .replace("afs ", "afs-dev ")
+            .replace("127.0.0.1:4739", "127.0.0.1:4889");
+    }
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("index.html"),
         html,

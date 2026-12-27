@@ -2,12 +2,17 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
+pub const DEFAULT_UI_PORT: u16 = if cfg!(feature = "dev-instance") { 4889 } else { 4739 };
+
 /// AetherFS command-line interface.
 #[derive(Debug, Parser)]
-#[command(name = "afs", version, about = "APFS copy-on-write isolated workspaces, sandboxes, and CAS storage")]
+#[cfg_attr(feature = "dev-instance", command(name = "afs-dev", about = "AetherFS development instance (isolated data and UI)"))]
+#[cfg_attr(not(feature = "dev-instance"), command(name = "afs", about = "APFS copy-on-write isolated workspaces, sandboxes, and CAS storage"))]
+#[command(version)]
 #[command(args_override_self = true)]
 pub struct Cli {
     /// AetherFS home directory (overrides AETHERFS_HOME; default $HOME/.aetherfs).
+    #[cfg_attr(feature = "dev-instance", arg(help = "Development data directory (default $HOME/.aetherfs-dev)"))]
     #[arg(long, global = true, value_name = "PATH")]
     pub home: Option<PathBuf>,
 
@@ -604,7 +609,7 @@ pub struct DeliveryShowArgs {
 
 #[derive(Debug, clap::Args)]
 pub struct UiArgs {
-    #[arg(long, default_value_t = 4739)]
+    #[arg(long, default_value_t = crate::cli::DEFAULT_UI_PORT)]
     pub port: u16,
 
     #[arg(long, value_name = "TOK")]

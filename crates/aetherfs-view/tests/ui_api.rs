@@ -2017,7 +2017,8 @@ async fn test_16_shortcut_links_and_launch_agent_endpoint() {
         "command: {}",
         dl["command"]
     );
-    assert!(dl["short_command"].as_str().unwrap().starts_with("afs codex "));
+    let command_prefix = if cfg!(feature = "dev-instance") { "afs-dev codex " } else { "afs codex " };
+    assert!(dl["short_command"].as_str().unwrap().starts_with(command_prefix));
 
     let claude_launch = bearer_post(
         srv.addr,
@@ -2985,8 +2986,9 @@ async fn test_22_password_auth_cookie_persistence_and_rotation() {
     assert!(set_cookie.contains("Path=/"), "cookie: {set_cookie}");
     assert!(set_cookie.contains("Max-Age=2592000"), "cookie: {set_cookie}");
     let cookie_pair = extract_cookie_pair(&set_cookie);
-    assert!(cookie_pair.starts_with("aetherfs_session="));
-    assert_eq!(cookie_pair.len(), "aetherfs_session=".len() + 64);
+    let expected_cookie = if cfg!(feature = "dev-instance") { "aetherfs_dev_session=" } else { "aetherfs_session=" };
+    assert!(cookie_pair.starts_with(expected_cookie));
+    assert_eq!(cookie_pair.len(), expected_cookie.len() + 64);
 
     let second_setup = raw_http(
         srv.addr,

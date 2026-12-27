@@ -236,7 +236,8 @@ fn deepseek_launch_is_desktop_only_and_binds_the_exact_workspace_path() {
         assert_eq!(data["deeplink"], "dsh://open");
         assert_eq!(data["cwd_deeplink_supported"], false);
         assert_eq!(data["command"], serde_json::Value::Null);
-        assert_eq!(data["short_command"], format!("afs dsh --ws '{second}'"));
+        let command = if cfg!(feature = "dev-instance") { "afs-dev" } else { "afs" };
+        assert_eq!(data["short_command"], format!("{command} dsh --ws '{second}'"));
     }
     assert!(!run(&["dsh"]).status.success());
     assert!(!run(&["dsh", &first, "--ws", &second]).status.success());
