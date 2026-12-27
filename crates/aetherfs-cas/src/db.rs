@@ -2370,6 +2370,15 @@ impl MetaDb {
         )? > 0)
     }
 
+    /// Match the default selection used by delete_workspace_recorded.
+    pub fn next_project_workspace(&self, project: &str, excluding: &str) -> Result<Option<String>, CasError> {
+        Ok(self.conn.query_row(
+            "SELECT ws_id FROM workspaces WHERE project_id=?1 AND ws_id!=?2 AND state!='removed'
+             ORDER BY created_at, ws_id LIMIT 1",
+            [project, excluding], |r| r.get(0),
+        ).optional()?)
+    }
+
     pub fn delete_project(&self, project_id: &str) -> Result<Vec<String>, CasError> {
         let tx = self.unchecked_transaction()?;
         let mut stmt = tx.prepare("SELECT ws_id FROM workspaces WHERE project_id = ?1 ORDER BY created_at, ws_id")?;

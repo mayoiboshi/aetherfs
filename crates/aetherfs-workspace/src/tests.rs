@@ -14,6 +14,7 @@ mod assets;
 mod scratch_safety;
 mod delivery_safety;
 mod delete_safety;
+mod project_move;
 mod remote_url;
 mod stage1;
 mod stage2;

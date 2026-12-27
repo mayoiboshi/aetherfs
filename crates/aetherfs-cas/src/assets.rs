@@ -100,6 +100,17 @@ impl MetaDb {
             ws,
         )
     }
+    /// Includes unmounted assets retained only by older checkpoints. Do not
+    /// materialize manifests or read a single file from the asset library.
+    pub fn workspace_asset_references(&self, ws: &str) -> Result<(bool, bool), CasError> {
+        Ok(self.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM workspace_assets WHERE ws_id=?1),
+                    EXISTS(SELECT 1 FROM snapshots s JOIN snapshot_assets a ON a.snap_id=s.snap_id
+                           WHERE s.ws_id=?1)",
+            [ws],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
     pub fn snapshot_assets(&self, snap: &str) -> Result<Vec<ProjectAsset>, CasError> {
         self.assets_matching(
             "a.asset_id IN (SELECT asset_id FROM snapshot_assets WHERE snap_id=?1)",

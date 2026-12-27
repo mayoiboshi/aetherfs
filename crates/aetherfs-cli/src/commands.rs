@@ -204,6 +204,21 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                 );
                 Ok(CommandOutput::ok(serde_json::to_value(&rec)?, human))
             }
+            ProjectCommand::MoveWorkspace { ws, to, from, dry_run } => {
+                let result = mgr.move_workspace(&ws, &to, from.as_deref(), dry_run)?;
+                let action = match (result.changed, dry_run) {
+                    (false, _) => "Already in target",
+                    (true, true) => "Would move",
+                    (true, false) => "Moved",
+                };
+                let human = format!(
+                    "{action} {ws}: {} -> {to}\n  source default: {}\n  target default: {}\n  Worktree and repository origins unchanged.\n",
+                    result.from_project_id.as_deref().unwrap_or("(ungrouped)"),
+                    result.source_default_ws_id.as_deref().unwrap_or("-"),
+                    result.target_default_ws_id.as_deref().unwrap_or("-"),
+                );
+                Ok(CommandOutput::ok(serde_json::to_value(result)?, human))
+            }
             ProjectCommand::Delete(del) => {
                 let res = mgr.project_delete(
                     &del.project_id,

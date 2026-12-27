@@ -583,6 +583,9 @@ function localizeError(err) {
     forbidden_host: "当前访问地址不被允许，请通过本机 127.0.0.1 或 localhost 打开工作台。",
     WORKSPACE_DEHYDRATED: "工作区当前已归档，请先恢复为活跃状态后再执行此操作。",
     WORKSPACE_BUSY: "工作区正在处理其他任务，请稍候再试。",
+    WORKSPACE_PROJECT_CHANGED: "工作区归属已变化，请刷新后再移动。",
+    WORKSPACE_ASSETS_MOUNTED: "请先卸载当前工作区挂载的项目素材，再移动工作区。",
+    WORKSPACE_ASSET_HISTORY: "历史存档仍引用原项目的只读素材。为保证能回退，此工作区需要留在原项目。",
     WORKSPACE_HAS_UNSAVED_CHANGES: "工作区有尚未保存或定稿的改动。",
     AGENT_NOT_FOUND: "未在系统 PATH 中找到对应的 Agent CLI，请先安装或确认可执行文件位置。",
     DESKTOP_ONLY: "DeepSeek Harness 当前仅支持桌面端启动。",
@@ -623,6 +626,9 @@ function localizeError(err) {
     forbidden_host: "This address is not allowed. Open the workbench via 127.0.0.1 or localhost on this machine.",
     WORKSPACE_DEHYDRATED: "This workspace is archived. Restore it to active before running this action.",
     WORKSPACE_BUSY: "Workspace is busy with another task. Please retry shortly.",
+    WORKSPACE_PROJECT_CHANGED: "Project membership changed. Refresh before moving this workspace.",
+    WORKSPACE_ASSETS_MOUNTED: "Unmount the shared inputs before moving this workspace.",
+    WORKSPACE_ASSET_HISTORY: "A checkpoint uses assets from the original project. Keep this workspace there so it can be restored.",
     WORKSPACE_HAS_UNSAVED_CHANGES: "Workspace has unsaved changes.",
     AGENT_NOT_FOUND: "The Agent CLI was not found in PATH. Please install it first or verify its executable location.",
     DESKTOP_ONLY: "DeepSeek Harness currently supports desktop launch only.",
@@ -2315,6 +2321,8 @@ document.addEventListener("change", async ev => {
     if (m.kind === "ws") {
       if (id === "mw_projectId") { m.form.projectId = el.value; updateWsPreviewBox("mw"); }
       if (id === "mw_includeLocal") { m.form.includeLocal = el.checked; updateWsPreviewBox("mw"); }
+    } else if (m.kind === "moveWs" && id === "moveWsTarget") {
+      previewWorkspaceMove(m, el.value);
     } else if (m.kind === "project" && id === "mp_default_ws") {
       m.create_default_workspace = el.checked;
     } else if (m.kind === "apply" && id === "ma_deliveryId") {
@@ -2625,6 +2633,8 @@ document.addEventListener("click", async ev => {
 
   if (target.closest('[data-action="open-checkpoint-modal"]')) { openCheckpointModal(); return; }
   if (target.closest('[data-action="open-create-delivery"]')) { openCreateDeliveryModal(); return; }
+  if (target.closest('[data-action="open-move-ws"]')) { openWorkspaceMove(); return; }
+  if (target.closest('[data-action="submit-move-ws"]')) { await submitWorkspaceMove(); return; }
   const openDelWsBtn = target.closest('[data-action="open-delete-ws"]');
   if (openDelWsBtn) { openDeleteWsModal(openDelWsBtn.dataset.wsId || ""); return; }
   if (target.closest('[data-action="submit-delete-ws"]')) { await submitDeleteWorkspace(false); return; }

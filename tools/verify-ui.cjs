@@ -22,6 +22,7 @@ let server, browser
 async function main() {
   const checkDelivery=process.argv.includes('--delivery')
   const checkAssets=process.argv.includes('--assets')
+  const checkMove=process.argv.includes('--move')
   const checkHarness=process.argv.includes('--harness')
   if(checkHarness)env.AETHERFS_TEST_LAUNCH_AGENT_MOCK='1'
   const src = join(base,'project')
@@ -91,6 +92,7 @@ async function main() {
       return route.continue()
     }
     if(checkHarness && path.endsWith('/launch-agent')) return route.continue()
+    if(checkMove && /^\/api\/workspaces\/ws-[a-f0-9]+\/move$/.test(path)) return route.continue()
     if(checkHarness && path==='/api/agents') return route.continue()
     if(path==='/api/agents')return route.fulfill({json:{agents:[{id:'codex',name:'Codex',desktop_app_installed:true,
       cli_binaries:[{path:'demo',version:'1',origin:'standalone_cli'}],supports_cwd_deeplink:true}]}})
@@ -112,6 +114,37 @@ async function main() {
   const button=k=>page.locator('[data-action="'+k+'"]').first()
   const select=id=>page.locator('#sidebar [data-select-ws="'+id+'"]').click()
   const ready=()=>button('open-create-delivery').waitFor({state:'visible'})
+  if (checkMove) {
+    const from=run('project','create','Source').project
+    const to=run('project','create','Tools & <More>','--no-default-ws').project
+    const id=from.default_ws_id
+    const show=p=>run('project','show',p.project_id)
+    const moveButton=button('submit-move-ws')
+    await page.goto(url+'#/ws/'+id+'/space')
+    await button('open-move-ws').click()
+    assert.equal(await moveButton.isDisabled(),true)
+    assert.equal(await page.locator('#moveWsTarget option[value="'+from.project_id+'"]').count(),0)
+    await page.selectOption('#moveWsTarget',to.project_id)
+    await page.waitForSelector('[data-action="submit-move-ws"]:enabled')
+    assert.equal(show(from).project.default_ws_id,id)
+    assert.equal(show(to).workspaces.length,0)
+    if(process.env.AFS_TEST_SCREEN_DIR) await page.screenshot({path:join(process.env.AFS_TEST_SCREEN_DIR,'move.png')})
+    await page.keyboard.press('Escape')
+    assert.equal(show(to).workspaces.length,0)
+    await button('open-move-ws').click()
+    await page.selectOption('#moveWsTarget',to.project_id)
+    await moveButton.click()
+    await page.waitForSelector('#moveWsTarget',{state:'detached'})
+    await page.waitForSelector('#proj-children-'+to.project_id+' [data-select-ws="'+id+'"]')
+    assert.ok(page.url().includes('/ws/'+id+'/space'))
+    assert.equal(show(from).project.default_ws_id,null)
+    assert.equal(show(to).project.default_ws_id,id)
+    assert.equal(show(to).workspaces.length,1)
+    assert.deepEqual(errors,[])
+    assert.deepEqual(writes,[])
+    console.log('Workspace move preview, cancel, defaults and selection passed')
+    return
+  }
   if(checkDelivery){
     try {
       await checkDeliveryStates({page,url,src,b,delivery,multi,suite,button,hold,resume})

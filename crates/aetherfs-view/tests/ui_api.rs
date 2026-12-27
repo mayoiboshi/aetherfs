@@ -3315,3 +3315,27 @@ async fn activity_refresh_and_parallel_snapshot_selection() {
     assert_eq!(info["unsaved_files"][0], "docs/change.md");
     srv.stop().await;
 }
+
+#[tokio::test]
+async fn move_workspace_preview_and_reject_stale_requests() {
+    let (_guard, fx) = setup_fixture().await;
+    let srv = start_server(fx.home.clone(), None).await;
+    let create = bearer_post(srv.addr, "/api/projects", &srv.token,
+        &json!({"name": "New home", "create_default_workspace": false})).await;
+    let project = create.json()["project"]["project_id"].clone();
+    let path = format!("/api/workspaces/{}/move", fx.ws_id);
+    let mut body = json!({"to_project_id":project, "from_project_id":null, "dry_run":true});
+    let preview = bearer_post(srv.addr, &path, &srv.token, &body).await;
+    assert_eq!(preview.status, 200, "{}", preview.text());
+    assert_eq!(preview.json()["target_default_ws_id"], fx.ws_id);
+    let mgr = WorkspaceManager::open(fx.home.clone()).unwrap();
+    assert_eq!(mgr.get_workspace(&fx.ws_id).unwrap().project_id, None);
+    body["dry_run"] = json!(false);
+    let moved = bearer_post(srv.addr, &path, &srv.token, &body).await;
+    assert_eq!(moved.status, 200, "{}", moved.text());
+    assert_eq!(moved.json()["changed"], true);
+    let stale = bearer_post(srv.addr, &path, &srv.token, &body).await;
+    assert_eq!(stale.status, 409);
+    assert_eq!(stale.json()["code"], "WORKSPACE_PROJECT_CHANGED");
+    assert_eq!(mgr.get_workspace(&fx.ws_id).unwrap().project_id.as_deref(),project.as_str());
+}

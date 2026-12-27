@@ -21,6 +21,7 @@ pub mod links;
 mod manager;
 mod migrate;
 mod project;
+mod project_move;
 mod publish;
 pub mod remote;
 mod sandbox;
@@ -50,6 +51,7 @@ pub use links::{
     external_shortcuts_dir, read_config, set_shortcuts_dir, write_config,
 };
 pub use manager::WorkspaceManager;
+pub use project_move::WorkspaceMove;
 pub use migrate::LegacyMigrationReport;
 pub use project::{
     AddProjectRepoRequest, AddWorkspaceRepoRequest, CreateProjectRequest, ProjectDetail,

@@ -227,6 +227,19 @@ pub enum ProjectCommand {
     Show(ProjectShowArgs),
     /// Register a Git repository baseline in a project.
     AddRepo(ProjectAddRepoArgs),
+    /// Move a workspace to another project without copying or rebinding its files.
+    MoveWorkspace {
+        #[arg(long, value_name = "WORKSPACE_ID")]
+        ws: String,
+        #[arg(long, value_name = "PROJECT_ID")]
+        to: String,
+        /// Abort if the current project differs (use an empty string for ungrouped).
+        #[arg(long, value_name = "PROJECT_ID")]
+        from: Option<String>,
+        /// Check eligibility and preview the resulting defaults without changes.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Delete a project grouping (optionally deleting its workspaces too).
     #[command(visible_alias = "rm")]
     Delete(ProjectDeleteArgs),

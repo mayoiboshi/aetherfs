@@ -661,6 +661,92 @@ async function submitProjectConfigRepo() {
   }
 }
 
+function openWorkspaceMove() {
+  const w = state.detailResp?.detail?.workspace;
+  if (!w || !loadedWorkspace(w.ws_id)) return;
+  rememberModalTrigger();
+  state.modal = {
+    kind: "moveWs", wsId: w.ws_id, name: w.name, from: w.project_id || null,
+    targets: getProjects().filter(p => p.project_id !== w.project_id),
+    to: "", preview: null, error: null, request: 0, checking: false, busy: false
+  };
+  renderModal();
+}
+
+function requestWorkspaceMove(m, dryRun) {
+  return apiPost("/api/workspaces/" + encodeURIComponent(m.wsId) + "/move",
+    {from_project_id: m.from, to_project_id: m.to, dry_run: dryRun});
+}
+
+async function previewWorkspaceMove(m, to) {
+  if (m.busy) return;
+  const seq = ++m.request;
+  Object.assign(m, {to, preview: null, checking: !!to, error: null});
+  renderModal();
+  if (!to) return;
+  try {
+    const preview = await requestWorkspaceMove(m, true);
+    if (seq === m.request) m.preview = preview;
+  } catch (err) {
+    if (seq === m.request) m.error = err;
+  } finally {
+    if (state.modal === m && seq === m.request) { m.checking = false; renderModal(); }
+  }
+}
+
+async function submitWorkspaceMove() {
+  const m = state.modal;
+  if (m?.kind !== "moveWs" || m.busy || m.checking || !loadedWorkspace(m.wsId) ||
+      !m.preview?.dry_run || m.preview.ws_id !== m.wsId || m.preview.to_project_id !== m.to) return;
+  m.busy = true;
+  m.error = null;
+  renderModal();
+  try {
+    await requestWorkspaceMove(m, false);
+  } catch (err) {
+    m.busy = false;
+    m.error = err;
+    if (state.modal === m) renderModal();
+    return;
+  }
+  if (state.modal === m) closeModal({clearStack:true});
+  state.collapsedProjects[m.to] = false;
+  state.projectDetailCache = null;
+  await refreshAll(true);
+  const target = m.targets.find(p => p.project_id === m.to);
+  toast(L("工作区已移至「" + target.name + "」", "Moved workspace to " + target.name), "success");
+}
+
+function renderWorkspaceMove(m) {
+  const title = L("移动工作区", "Move Workspace");
+  const src = getProjects().find(p => p.project_id === m.from);
+  const options = m.targets.map(p => '<option value="' + esc(p.project_id) + '"' +
+    (m.to === p.project_id ? " selected" : "") + ">" + esc(p.name + " · " + p.project_id) + "</option>").join("");
+  const notes = [];
+  if (m.checking) notes.push(L("正在检查存档与素材引用…", "Checking checkpoints and shared assets…"));
+  if (m.preview && src?.default_ws_id === m.wsId) {
+    const next = m.preview.source_default_ws_id;
+    notes.push(next ? L("原项目的默认工作区将改为 ", "New default in source project · ") +
+      (getWorkspaces().find(w => w.ws_id === next)?.name || next)
+      : L("原项目将保留为空项目。", "The original project will remain empty."));
+  }
+  if (m.preview?.target_default_ws_id === m.wsId) {
+    notes.push(L("此工作区将成为目标项目的默认工作区。", "This will be the default workspace in the destination."));
+  }
+  const body = '<div class="field"><label for="moveWsTarget">' + esc(L("目标项目", "Destination project")) +
+    '</label><select class="input" id="moveWsTarget"' + (m.busy || !options ? " disabled" : "") + '><option value="">' +
+    esc(options ? L("选择项目…", "Choose a project…") : L("请先创建其他项目", "Create another project first")) +
+    "</option>" + options + "</select></div>" +
+    '<p class="muted">' + esc(L("工作区编号、路径、存档和定稿保持不变。交付仍使用原有仓库和来源路径。",
+      "The ID, folder, checkpoints and deliveries stay intact. Delivery keeps the original repositories and source paths.")) + "</p>" +
+    '<div role="status">' + notes.map(n => "<p>" + esc(n) + "</p>").join("") + "</div>" + renderInlineError(m.error, title);
+  const foot = '<span></span><div style="display:flex;gap:8px"><button class="btn" data-action="close-modal">' +
+    esc(t("cancel")) + '</button><button class="btn btn-primary" data-action="submit-move-ws"' +
+    (m.busy || !m.preview?.changed ? " disabled" : "") + ">" +
+    esc(m.busy ? L("正在移动…", "Moving…") : L("移动", "Move")) + "</button></div>";
+  return modalShell(title, (src?.name || L("未分组", "Ungrouped")) + " / " + m.name + " · " + m.wsId, body, foot);
+}
+
 function openDeleteWsModal(wsId) {
   const id = wsId || state.selectedWsId;
   if (!id) return;
@@ -954,6 +1040,7 @@ function renderModal() {
 }
 
 function renderModalInner(root, m) {
+  if (m.kind === "moveWs") { root.innerHTML = renderWorkspaceMove(m); return; }
   if (m.kind === "project") {
     const fe = m.fieldErrors || {};
     const body =

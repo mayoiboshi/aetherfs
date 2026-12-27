@@ -199,3 +199,26 @@ fn cli_project_spawn_repo_workflow() {
     );
     assert_eq!(bad.status.code(), Some(2));
 }
+
+#[test]
+fn move_workspace_previews_guards_source_and_preserves_context() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let src = afs_json(&home, &["project", "create", "Source"]);
+    let dst = afs_json(&home, &["project", "create", "Destination", "--no-default-ws"]);
+    let ws = src["project"]["default_ws_id"].as_str().unwrap();
+    let from = src["project"]["project_id"].as_str().unwrap();
+    let to = dst["project"]["project_id"].as_str().unwrap();
+    let args = ["project", "move-workspace", "--ws", ws, "--from", from, "--to", to];
+    let mut preview = args.to_vec();
+    preview.push("--dry-run");
+    let plan = afs_json(&home, &preview);
+    assert_eq!(plan["dry_run"], true);
+    assert_eq!(plan["target_default_ws_id"], ws);
+    let ctx = || afs_json(&home, &["context", "--ws", ws])["project"]["project_id"].clone();
+    assert_eq!(ctx(), from);
+    assert_eq!(afs_json(&home, &args)["changed"], true);
+    assert_eq!(ctx(), to);
+    assert_eq!(afs(&home, &args).status.code(), Some(3));
+    assert_eq!(ctx(), to);
+}
