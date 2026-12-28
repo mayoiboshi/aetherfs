@@ -455,4 +455,4 @@ python3 tools/verify-scale.py target/release/afs
 
 本项目基于 [MIT License](LICENSE) 开源。
 
-架构设计灵感部分来自 `assistant-ui/riftri`（https://github.com/assistant-ui/riftri）关于 Agent 工作区隔离与快照的思路，在此致谢；AetherFS 的实现（APFS COW、压缩 CAS、Seatbelt 沙箱与 `afs` 工具链）为独立编写。
+架构设计灵感部分来自 `assistant-ui/riftri`(https://github.com/assistant-ui/riftri)关于 Agent 工作区隔离与快照的思路，在此致谢；AetherFS 的实现（APFS COW、压缩 CAS、Seatbelt 沙箱与 `afs` 工具链）为独立编写。
