@@ -2,12 +2,17 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
+pub const DEFAULT_UI_PORT: u16 = if cfg!(feature = "dev-instance") { 4889 } else { 4739 };
+
 /// AetherFS command-line interface.
 #[derive(Debug, Parser)]
-#[command(name = "afs", version, about = "APFS copy-on-write isolated workspaces, sandboxes, and CAS storage")]
+#[cfg_attr(feature = "dev-instance", command(name = "afs-dev", about = "AetherFS development instance (isolated data and UI)"))]
+#[cfg_attr(not(feature = "dev-instance"), command(name = "afs", about = "APFS copy-on-write isolated workspaces, sandboxes, and CAS storage"))]
+#[command(version)]
 #[command(args_override_self = true)]
 pub struct Cli {
     /// AetherFS home directory (overrides AETHERFS_HOME; default $HOME/.aetherfs).
+    #[cfg_attr(feature = "dev-instance", arg(help = "Development data directory (default $HOME/.aetherfs-dev)"))]
     #[arg(long, global = true, value_name = "PATH")]
     pub home: Option<PathBuf>,
 
@@ -222,6 +227,19 @@ pub enum ProjectCommand {
     Show(ProjectShowArgs),
     /// Register a Git repository baseline in a project.
     AddRepo(ProjectAddRepoArgs),
+    /// Move a workspace to another project without copying or rebinding its files.
+    MoveWorkspace {
+        #[arg(long, value_name = "WORKSPACE_ID")]
+        ws: String,
+        #[arg(long, value_name = "PROJECT_ID")]
+        to: String,
+        /// Abort if the current project differs (use an empty string for ungrouped).
+        #[arg(long, value_name = "PROJECT_ID")]
+        from: Option<String>,
+        /// Check eligibility and preview the resulting defaults without changes.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Delete a project grouping (optionally deleting its workspaces too).
     #[command(visible_alias = "rm")]
     Delete(ProjectDeleteArgs),
@@ -567,6 +585,14 @@ pub enum DeliveryCommand {
     List(DeliveryListArgs),
     /// Show an immutable delivery's frozen repos, artifacts, and apply plans.
     Show(DeliveryShowArgs),
+    /// Revoke an unapplied delivery and invalidate its previews. Keep its checkpoint and history.
+    Revoke {
+        #[arg(value_name = "DELIVERY_ID")]
+        delivery_id: String,
+        /// Require the delivery to belong to this workspace.
+        #[arg(long, value_name = "WORKSPACE_ID")]
+        ws: Option<String>,
+    },
 }
 
 #[derive(Debug, clap::Args)]
@@ -604,7 +630,7 @@ pub struct DeliveryShowArgs {
 
 #[derive(Debug, clap::Args)]
 pub struct UiArgs {
-    #[arg(long, default_value_t = 4739)]
+    #[arg(long, default_value_t = crate::cli::DEFAULT_UI_PORT)]
     pub port: u16,
 
     #[arg(long, value_name = "TOK")]
@@ -684,6 +710,18 @@ pub enum AssetCommand {
     List {
         #[arg(long, required_unless_present = "ws", conflicts_with = "ws")] project: Option<String>,
         #[arg(long, required_unless_present = "project")] ws: Option<String>,
+    },
+    /// Edit the catalog title only. The mount name and all references are unchanged.
+    #[command(visible_alias = "rename")]
+    SetDisplayName {
+        #[arg(long)] project: String,
+        asset_id: String,
+        /// Human-readable title. Use --reset to show the original name again.
+        #[arg(long, required_unless_present = "reset", conflicts_with = "reset")]
+        display_name: Option<String>,
+        #[arg(long)] reset: bool,
+        /// Refuse an edit based on a stale display name.
+        #[arg(long)] if_current: Option<String>,
     },
     /// Mount under inputs/<asset name> in one active workspace.
     Mount {

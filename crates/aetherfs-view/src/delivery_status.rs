@@ -34,6 +34,12 @@ fn delivered(status: &str) -> bool {
 }
 
 fn progress(record: &DeliveryRecord, steps: &[Step]) -> Value {
+    if record.is_revoked() {
+        return json!({
+            "stage":"revoked", "applied_count":0, "primary":null,
+            "latest_attempt":null, "can_revoke":false
+        });
+    }
     let by_time = |p: &&Step, q: &&Step| {
         p.updated_at
             .cmp(&q.updated_at)
@@ -55,6 +61,7 @@ fn progress(record: &DeliveryRecord, steps: &[Step]) -> Value {
     let primary = if stage == "applied" { applied } else { last };
     json!({
         "stage":stage, "applied_count":applied_count,"primary":primary,
+        "can_revoke":stage != "applied" && !steps.iter().any(|p| p.status == "applying"),
         "latest_attempt":last.filter(|p| !delivered(&p.status)),
     })
 }

@@ -34,6 +34,7 @@ afs ui --port 0 --open
 ```sh
 afs asset import --project "$PROJECT" ./SampleGame --name SampleGame --json
 afs asset list --project "$PROJECT"
+afs asset set-display-name --project "$PROJECT" "$ASSET" --display-name "示例游戏 / Mac 版"
 afs asset mount --ws "$ANALYSIS_WS" "$ASSET"
 afs asset mount --ws "$PORT_WS" "$ASSET"
 afs asset list --ws "$PORT_WS"
@@ -42,6 +43,8 @@ afs checkpoint --ws "$PORT_WS" -m "确认输入版本" --json
 afs asset unmount --ws "$ANALYSIS_WS" "$ASSET"
 ```
 
+- 在「素材 → 项目素材库」或项目设置的素材库中，点击素材名称旁的铅笔可编辑显示名称。按回车保存，按 Esc 取消。选择「恢复原名」后保存，或执行 `afs asset set-display-name --project "$PROJECT" "$ASSET" --reset`。
+- `display_name` 是整个项目共用的显示名称，未设置时等于 `name`。允许重名、标点和斜杠，限单行 1 至 256 个字符。文件路径始终用 `inputs/<name>`。编辑显示名称不会扫描或复制内容，也不会改变素材 ID、摘要、挂载和存档。历史页面按引用显示素材的当前名称。
 - 每次显式导入会读取一次文件内容。同项目内容一致时沿用已有 ID 和名称，不同版本请使用不同名称。支持单个文件、自包含目录及目录内有效的相对链接。来源保持原样，同卷用 APFS 克隆，跨卷复制一份。
 - 工作区的 `inputs/SampleGame` 是到项目库的只读链接。不会覆盖同名本区文件。托管写者运行时禁止调整挂载。Agent 可从 `afs context --json` 的 `mounted_assets` 读取名称、编号和摘要。临时输出写入 `scratch/`，成果写入 `artifacts/`。
 - 检查点的 `asset_ids` 和入口记录保存引用，不遍历挂载目录，不将游戏字节写入 CAS。回滚、分叉和复水会恢复当时的挂载，带引用的快照限同一项目使用。新建普通工作区从空挂载列表开始。根 Git 仓库的候选交付排除共享入口，手动暂存时会拒绝定稿。
@@ -158,6 +161,7 @@ Project 用于沉淀长期规范、仓库清单与常用默认工作区；单个
 
 - `afs project create <NAME> [--root <DIR>] [--description <TEXT>] [--no-default-ws]`：创建 `proj-<8hex>` 项目。若 `--root` 存在，自动发现其中嵌套 Git 仓库并校验 Git 自包含布局与同卷后登记到 `project_repos`；默认同时创建项目的常用默认工作区并写回 `default_ws_id`（`--no-default-ws` 可关闭）。
 - `afs project list` / `afs project show <PROJECT_ID>`：查看项目列表或单个项目的仓库与工作区详情。
+- 在工作区的「设置 → 移动工作区…」选择目标项目。命令行可先运行 `afs project move-workspace --ws <ID> --from <SOURCE> --to <DESTINATION> --dry-run`。检查两边的默认工作区后去掉 `--dry-run` 执行。移动只更新归属，保留编号、目录、未存档修改、存档、定稿和原有交付来源。原项目变空后仍会保留。已有默认工作区的目标项目会沿用原默认项。若工作区正被占用、挂载了项目素材或有存档引用原项目素材，移动会停止。历史素材引用不会因卸载而消失。
 - `afs project delete <PROJECT_ID> [--delete-workspaces] [--force]`（别名 `afs project rm`）：默认仅删除项目分组并将下属工作区脱离为独立工作区；传 `--delete-workspaces` 时连同下属工作区副本一起删除（任一子工作区占用或未保存改动未加 `--force` 会在删除前整体拒绝，不留半删状态）。
 - `afs remove --ws <ID> [--force]`（别名 `afs rm`）：删除 AetherFS 内的隔离工作区副本、只读视图与关联元数据。默认（`--force` 未指定）下若工作区被占用返回 `WORKSPACE_BUSY`（退出码 3），若存在未提交文件、未冻结进 Delivery 的提交、未发布的交付物、相对导入时新增或变更的普通文件，或者已脱水、无法验证基线，则返回 `WORKSPACE_HAS_UNSAVED_CHANGES`（退出码 3，提示先核对和独立导出。`--force` 也不能绕过占用保护）。**永远不会修改或删除 `origin_path`、`project.root_path` 或 `bases/` 缓存镜像。** 删除过程写入 `JournalOp::DeleteWorkspace` 日志（移动至 `quarantine/` → 事务删 DB → 清理目录），中断后 `afs repair` 可按阶段恢复目录或完成清理；对应 HTTP 接口为 `DELETE /api/workspaces/{id}?force=true|1` 与 `DELETE /api/projects/{id}?delete_workspaces=true|1&force=true|1`（冲突返回 HTTP `409`）。删除前可调用只读预检 `GET /api/workspaces/{id}/delete-preflight`（不存在返回 404，否则返回 200），返回 `can_delete_directly`、`requires_force`、`busy`、`blocked_reason`、`dirty_repos`、`unsaved_files`（最多 50 条）与 `unsaved_file_total`、`unfrozen_commits`、`unpublished_files`、`snapshot_count`、`delivery_count`、`will_delete_snapshots`、`will_delete_deliveries`、`source_untouched`（恒为 `true`）及 `running_session`，不产生任何删除副作用。
 - `afs project add-repo <PROJECT_ID> --rel <REL> --origin <PATH> [--ref <REV>]`：向项目显式登记一个仓库基线（`rel_path` 必须是安全的相对路径，`--ref` 默认 `HEAD`）。
@@ -190,6 +194,8 @@ Stage 2 起，回流以固定 `base_commit` 为唯一基线，并以「冻结一
 - **固定 `base_commit` 基线一致性**：实时代码视图（`code_view_tree` / `code_view_file`）与 `afs diff --ws <id>`（未指定 `--from` 时）统一按 `workspace_repos.base_commit`（旧版单 Git 工作区回退 `ws.base_commit`）比较：既包含子仓内已提交的改动，也包含未提交的实时修改和未跟踪文件；单文件 diff hunk 对比 `base_commit` 而非 `HEAD`。`afs diff --from <snap_id>` 仍按指定快照对比。
 - **产物不可变历史**：`afs publish` 保存每次发布的版本（`artifact_versions`），`GET /api/workspaces/{id}/artifact-versions` 可查询版本历史；CAS 校验发现篡改时返回 `ARTIFACT_CORRUPT`（退出码 3）。
 - **冻结不可变交付**：
+  - 保存前，AFS 将当前文件、只读素材引用和各路径最新发布的产物内容与本工作区上一份有效定稿比较。只改标题、说明、时间戳或提交信息会跳过保存。此时不新增存档、定稿或交付包，CLI 返回 `DELIVERY_UNCHANGED`（退出码 3），工作台提示已跳过。要交付相同内容到其他位置，可直接用已有定稿重新预检。
+  - 在「交付」中选中尚未交付的版本，点击「撤销定稿…」并确认，也可在宿主机执行 `afs delivery revoke <DELIVERY_ID> --ws <ID>`。原有预检立即失效，工作区文件、历史、存档和只读副本保留。概览回到上一有效定稿。撤销唯一的定稿后可以重新定稿。已实际交付或交付中断尚未处理的版本无法撤销。
   - `afs delivery create --ws <ID> --title <TITLE> [--summary <S>] [--evidence <E>]... [--commit-message <MSG>] [--branch <B>]` 固定已发布产物清单并创建检查点，在临时目录中还原这份检查点。候选提交、仓库发现与 bundle 生成都只读取还原副本。工作区后续保存的内容必须再次封版才会进入交付。
     - 文件路径按 Git NUL 分隔格式读取，保留中文、空格、换行。重命名以删除旧路径和新增新路径表示。
     - 根 Git 项目导入时没有 `artifacts/` 的情况下，后来新增且未跟踪的产物默认从自动候选提交中排除。已跟踪、已暂存和项目原有目录遵循项目 Git 策略。目录导出只采用冻结时的已发布版本。两种出口可能不同，预演会显示各自的内容。

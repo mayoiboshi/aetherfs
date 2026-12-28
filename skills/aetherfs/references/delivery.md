@@ -51,7 +51,9 @@ afs apply --delivery <delivery_id> --confirm <plan_id> --json
 ```
 
 Contract details:
+- On the host, use `afs delivery revoke <delivery_id> --ws <id> --json` for an authorized revocation. Only an unapplied delivery with no unresolved apply can be revoked. Its checkpoint, files and review history remain. Status `superseded` indicates a revoked record. All its previews are historical and cannot be confirmed. `afs context` selects the most recent active delivery.
 - `delivery create`:
+  - `DELIVERY_UNCHANGED` (exit 3, HTTP 409) means the verified contents and latest published outputs match the last active delivery. No checkpoint, bundle or delivery was created. Use the existing delivery ID from the error receipt for a new preview. Titles, commit messages, timestamps and publication sequence numbers alone do not produce a new delivery.
   - Requires an active workspace (`WORKSPACE_DEHYDRATED` if dehydrated/removed).
   - Takes a checkpoint (`snapshot_id`), resolves repos in `work/` from `workspace_repos` (`rel_path`, `origin_path`, fixed `base_commit`) plus any unbound Git repos discovered under `work/`.
   - **Freeze-once candidate preparation**: for a dirty repo, clones it to a private temp dir and runs `git add -A && git commit` there (preserving existing agent commits) to obtain `candidate_commit` — never mutating `work/`'s `.git` or index. Clean repos use `HEAD` as `candidate_commit`.

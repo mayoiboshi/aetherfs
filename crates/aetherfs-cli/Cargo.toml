@@ -9,6 +9,9 @@ rust-version.workspace = true
 name = "afs"
 path = "src/main.rs"
 
+[features]
+dev-instance = ["aetherfs-view/dev-instance"]
+
 [dependencies]
 aetherfs-apfs.workspace = true
 aetherfs-cas.workspace = true

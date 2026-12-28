@@ -160,6 +160,7 @@ fn build_router(home: AetherHome, token: String) -> Router {
         .route("/projects/{id}/assets",get(crate::assets::library).post(crate::assets::import))
         .route("/projects/{id}/assets/{asset}",axum::routing::delete(crate::assets::remove))
         .route("/projects/{id}/assets/{asset}/verify",post(crate::assets::verify))
+        .route("/projects/{id}/assets/{asset}/display-name", post(crate::assets::set_display_name))
         .route("/workspaces/{id}/assets",get(crate::assets::mounts))
         .route("/workspaces/{id}/assets/{asset}/mount",post(crate::assets::mount))
         .route("/workspaces/{id}/assets/{asset}/unmount",post(crate::assets::unmount))
@@ -173,6 +174,7 @@ fn build_router(home: AetherHome, token: String) -> Router {
         )
         .route("/projects/{id}/repos", post(handlers::project_add_repo))
         .route("/workspaces/{id}/repos", post(handlers::workspace_add_repo))
+        .route("/workspaces/{id}/move", post(handlers::move_workspace))
         .route(
             "/workspaces/{id}/artifact-content",
             get(handlers::artifact_content),
@@ -207,6 +209,7 @@ fn build_router(home: AetherHome, token: String) -> Router {
             get(handlers::list_workspace_deliveries).post(handlers::create_workspace_delivery),
         )
         .route("/deliveries/{delivery_id}", get(handlers::get_delivery_detail))
+        .route("/deliveries/{delivery_id}/revoke", post(handlers::revoke_delivery))
         .route(
             "/deliveries/{delivery_id}/apply/preview",
             post(handlers::delivery_apply_preview),

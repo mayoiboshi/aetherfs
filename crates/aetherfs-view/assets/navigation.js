@@ -267,6 +267,7 @@ function renderWorkspaceShell() {
   const health = d.health || w.health || {};
   const proj = projectForWorkspace(w);
   const deliveries = sortedDeliveries();
+  const historyCount = sortedDeliveries(true).length;
   const hasFrozen = deliveries.length > 0;
   const currentDelivery = (state.activeTab === "task" && deliveries.find(d => d.delivery_id === state.review?.source)) || deliveries[0];
   const primaryLabel = deliveryStage(currentDelivery)==="applied" ? L("查看交付","View delivery") : deliveryAction(currentDelivery);
@@ -328,7 +329,7 @@ function renderWorkspaceShell() {
       '<div class="tabs-primary">' +
         mainTabs.map((tb, idx) => {
           let countHtml = "";
-          if (tb === "deliveries" && deliveries.length) countHtml = '<span class="count-pill">' + deliveries.length + "</span>";
+          if (tb === "deliveries" && historyCount) countHtml = '<span class="count-pill">' + historyCount + "</span>";
           const tabTitle = t(TAB_LABEL_KEYS[tb]) + " (" + (idx + 1) + ")";
           return '<a data-tab="' + tb + '" href="' + tabHref(tb) + '"' + (state.activeTab === tb ? ' aria-current="page"' : "") + ' title="' + esc(tabTitle) + '" class="' + (state.activeTab === tb ? "active" : "") + '">' + icon(TAB_ICONS[tb],14) + "<span>" + esc(t(TAB_LABEL_KEYS[tb])) + "</span>" + countHtml + "</a>";
         }).join("") +

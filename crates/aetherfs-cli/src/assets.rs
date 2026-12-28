@@ -13,6 +13,26 @@ pub fn execute(mgr: &WorkspaceManager, cmd: AssetCommand) -> Result<CommandOutpu
             let (asset, reused) = mgr.import_project_asset(&project, &source, name.as_deref())?;
             (asset, if reused { "reused" } else { "imported" }, reused)
         }
+        AssetCommand::SetDisplayName {
+            project,
+            asset_id,
+            display_name,
+            reset,
+            if_current,
+        } => {
+            let asset = mgr.set_asset_display_name(
+                &project,
+                &asset_id,
+                display_name.as_deref(),
+                if_current.as_deref(),
+            )?;
+            let operation = if reset {
+                "reset-display-name"
+            } else {
+                "set-display-name"
+            };
+            (asset, operation, false)
+        }
         AssetCommand::Mount { ws, asset_id } => {
             (mgr.mount_asset(&ws, &asset_id)?, "mounted", false)
         }
@@ -44,17 +64,19 @@ pub fn execute(mgr: &WorkspaceManager, cmd: AssetCommand) -> Result<CommandOutpu
             } else {
                 mgr.list_project_assets(&project.unwrap())?
             };
-            let mut text =
-                String::from("ASSET_ID\tNAME\tFILES\tLOGICAL_BYTES\tWORKSPACES\tCHECKPOINTS\n");
+            let mut text = String::from(
+                "ASSET_ID\tNAME\tFILES\tLOGICAL_BYTES\tWORKSPACES\tCHECKPOINTS\tDISPLAY_NAME\n",
+            );
             for a in &assets {
                 text.push_str(&format!(
-                    "{}\t{}\t{}\t{}\t{}\t{}\n",
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                     a.asset_id,
                     a.name,
                     a.file_count,
                     a.logical_bytes,
                     a.workspace_count,
-                    a.snapshot_count
+                    a.snapshot_count,
+                    a.display_name
                 ));
             }
             return Ok(CommandOutput::ok(
@@ -84,8 +106,8 @@ pub fn execute(mgr: &WorkspaceManager, cmd: AssetCommand) -> Result<CommandOutpu
     };
     let path = format!("inputs/{}", asset.name);
     let text = format!(
-        "{} {} · {} · {} files · {} B\n",
-        op, asset.asset_id, path, asset.file_count, asset.logical_bytes
+        "{} {} · {} · {} · {} files · {} B\n",
+        op, asset.asset_id, asset.display_name, path, asset.file_count, asset.logical_bytes
     );
     Ok(CommandOutput::ok(
         json!({"asset_id":asset.asset_id,"asset":asset,"operation":op,"reused":reused,"mount_path":path}),

@@ -1,4 +1,4 @@
-function deliveryArtifactPreviewHtml(wsId, art) {
+function deliveryArtifactPreviewHtml(wsId, art, revoked) {
   if (!art) return '<div class="empty-note">' + esc(L("选择左侧文档查看定稿内容", "Select a document to preview its finalized content")) + "</div>";
   const vid = art.version_id;
   if (state.delivArtifactError) {
@@ -10,7 +10,7 @@ function deliveryArtifactPreviewHtml(wsId, art) {
   const data = state.delivArtifactCache[vid];
   return '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px">' +
       '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">' +
-        '<span class="pill pill-green">' + icon("lock", 11) + " " + esc(t("immutableCasTag")) + (data.version_num ? " · v" + data.version_num : "") + "</span>" +
+        '<span class="muted">' + icon("lock", 11) + " " + esc(revoked ? L("历史副本", "Historical copy") : t("immutableCasTag")) + (data.version_num ? " · v" + data.version_num : "") + "</span>" +
       "</div>" +
       '<div style="display:flex;gap:6px">' +
         '<button class="btn btn-sm" data-copy-text="' + esc(data.content || "") + '">' + icon("copy", 12) + "<span>" + esc(t("copyContent")) + "</span></button>" +
@@ -21,6 +21,7 @@ function deliveryArtifactPreviewHtml(wsId, art) {
 
 function renderFrozenDeliveryDetail(wsId, dd) {
   const del = dd.delivery || {};
+  const revoked = deliveryStage(del) === "revoked";
   const did = del.delivery_id;
   const evidence = parseJsonArray(del.evidence_json);
   const selectedArt = (dd.artifacts || []).find(a => a.version_id === state.selectedDelivArtifactId) || (dd.artifacts || [])[0] || null;
@@ -48,7 +49,8 @@ function renderFrozenDeliveryDetail(wsId, dd) {
   let plansHtml = "";
   if ((dd.plans || []).length) {
     const rows = dd.plans.slice().sort((a,b)=>String(b.updated_at).localeCompare(String(a.updated_at))).map(p => {
-      const label=p.status==="planned" && p.plan_id!==del.progress?.latest_attempt?.plan_id ?
+      const label=revoked && p.status==="planned" ? L("预检已失效","Preflight expired") :
+        p.status==="planned" && p.plan_id!==del.progress?.latest_attempt?.plan_id ?
         L("仅预检，未执行","Preflight only, not executed") : planLabel(p.status);
       const mode = p.mode === "git" ? L("本地审阅分支","Review branch") : L("目录导出","Folder export");
       return `<tr><td>${esc(mode)}</td><td>${esc(label)}</td>
@@ -80,9 +82,12 @@ function renderFrozenDeliveryDetail(wsId, dd) {
       deliveryReceipt(dd) +
       (del.summary ? '<p class="ds-summary">' + esc(del.summary) + "</p>" : "") +
       '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
-        '<button class="btn btn-sm btn-primary" data-apply-delivery="' + esc(did) + '">' + icon("arrowRight", 13) + "<span>" + esc(deliveryAction(del)) + "</span></button>" +
+        (revoked ? "" :
+          '<button class="btn btn-sm btn-primary" data-apply-delivery="' + esc(did) + '">' + icon("arrowRight", 13) + "<span>" + esc(deliveryAction(del)) + "</span></button>") +
         '<button class="btn btn-sm" data-view-delivery-code="' + esc(did) + '">' + icon("code", 13) + "<span>" + esc(t("viewDeliveryCodeBtn")) + "</span></button>" +
         '<button class="btn btn-sm" data-materialize-delivery="' + esc(did) + '" ' + (state.materializingDeliveryCode ? "disabled" : "") + ">" + icon("folder", 13) + "<span>" + esc(state.materializingDeliveryCode ? t("materializingCode") : t("materializeDeliveryCodeBtn")) + "</span></button>" +
+        (del.progress?.can_revoke ? '<button type="button" class="btn btn-sm btn-ghost" data-revoke-delivery="' +
+          esc(did) + '">' + esc(L("撤销定稿…","Revoke…")) + '</button>' : "") +
       "</div>" +
       techDetail(L("技术明细", "Technical Details"), techBody) +
       artifactMatrix(dd.artifact_review, false) +
@@ -109,7 +114,7 @@ function renderFrozenDeliveryDetail(wsId, dd) {
               "</button>").join("") + "</div>" +
             '<div style="padding:2px 0 2px 14px;border-left:1px solid var(--border);border-radius:0;background:transparent;min-width:0;max-height:480px;overflow:auto">' +
               (selectedArt ? '<div style="font-weight:600;font-size:12px;margin-bottom:8px;color:var(--muted)">' + esc(selectedArt.title || pathBasename(selectedArt.rel_path)) + "</div>" : "") +
-              deliveryArtifactPreviewHtml(wsId, selectedArt) +
+              deliveryArtifactPreviewHtml(wsId, selectedArt, revoked) +
             "</div>" +
           "</div>"
         : '<div class="muted" style="font-size:12px">' + esc(L("该交付未绑定产物文件。", "No artifact files bound to this delivery.")) + "</div>") +
@@ -169,10 +174,10 @@ function hasAnyPublished(wsId, info) {
 
 function renderDeliveriesWorkbenchTab() {
   const wsId = state.detailResp.detail.workspace.ws_id;
-  const deliveries = sortedDeliveries();
+  const deliveries = sortedDeliveries(true);
 
   if (!state.selectedDeliveryId || !deliveries.some(d => d.delivery_id === state.selectedDeliveryId)) {
-    state.selectedDeliveryId = deliveries.length ? deliveries[0].delivery_id : null;
+    state.selectedDeliveryId = (sortedDeliveries()[0] || deliveries[0])?.delivery_id || null;
   }
 
   let secA = "";
@@ -196,7 +201,7 @@ function renderDeliveriesWorkbenchTab() {
     "</div>";
   }
 
-  const secB = renderArtifactsDraftSection(deliveries.length);
+  const secB = renderArtifactsDraftSection(sortedDeliveries().length);
 
   return '<div class="page-body section-stack">' +
     '<div class="section-heading" style="margin-bottom:0"><div><h2>' + icon("lock", 15) + " " + esc(t("frozenSectionTitle")) + ' <span class="count-pill">' + deliveries.length + "</span></h2>" +

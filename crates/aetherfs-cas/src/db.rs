@@ -158,6 +158,13 @@ pub struct DeliveryRecord {
     pub created_at: String,
 }
 
+impl DeliveryRecord {
+    // Schema 5 reserves "superseded" for a retired, retained delivery.
+    pub fn is_revoked(&self) -> bool {
+        self.status == "superseded"
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct DeliveryRepoRecord {
     pub delivery_id: String,
@@ -2370,6 +2377,15 @@ impl MetaDb {
         )? > 0)
     }
 
+    /// Match the default selection used by delete_workspace_recorded.
+    pub fn next_project_workspace(&self, project: &str, excluding: &str) -> Result<Option<String>, CasError> {
+        Ok(self.conn.query_row(
+            "SELECT ws_id FROM workspaces WHERE project_id=?1 AND ws_id!=?2 AND state!='removed'
+             ORDER BY created_at, ws_id LIMIT 1",
+            [project, excluding], |r| r.get(0),
+        ).optional()?)
+    }
+
     pub fn delete_project(&self, project_id: &str) -> Result<Vec<String>, CasError> {
         let tx = self.unchecked_transaction()?;
         let mut stmt = tx.prepare("SELECT ws_id FROM workspaces WHERE project_id = ?1 ORDER BY created_at, ws_id")?;
@@ -2653,6 +2669,32 @@ impl MetaDb {
             )
             .optional()
             .map_err(CasError::from)
+    }
+
+    pub fn latest_active_delivery(&self, ws: &str) -> Result<Option<DeliveryRecord>, CasError> {
+        Ok(self.conn.query_row(
+            &format!("{DELIVERY_SELECT} WHERE ws_id=?1 AND status IN ('frozen','applied')
+                       ORDER BY created_at DESC, delivery_id DESC LIMIT 1"),
+            [ws], row_to_delivery,
+        ).optional()?)
+    }
+
+    /// Retain the immutable plans as preview history. They cannot authorize
+    /// applying a retired delivery. The caller holds the exclusive workspace lease.
+    pub fn retire_delivery(&self, ws: &str, id: &str) -> Result<bool, CasError> {
+        let tx = self.write_transaction()?;
+        let changed = tx.execute(
+            "UPDATE deliveries SET status='superseded'
+               WHERE ws_id=?1 AND delivery_id=?2 AND status='frozen'
+               AND NOT EXISTS(SELECT 1 FROM apply_plans WHERE delivery_id=?2
+                              AND status IN ('applying','applied'))",
+            [ws, id],
+        )?;
+        if changed == 1 {
+            tx.execute("UPDATE workspaces SET updated_at=?2 WHERE ws_id=?1", [ws, &now_rfc3339()])?;
+        }
+        tx.commit()?;
+        Ok(changed == 1)
     }
 
     pub fn list_deliveries(&self, ws_id: Option<&str>) -> Result<Vec<DeliveryRecord>, CasError> {

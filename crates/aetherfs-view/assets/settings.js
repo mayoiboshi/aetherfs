@@ -99,7 +99,8 @@ function renderSpaceAdminTab() {
   const repoCard = '<div class="card">' +
     '<div class="card-pad" style="padding-bottom:8px"><div class="section-heading" style="margin-bottom:8px"><div><h2>' + icon("git", 15) + " " + esc(t("wsBaselinesTitle")) + "</h2>" +
       (proj ? '<p class="card-desc">' + esc(L("所属项目：", "Project: ")) + esc(proj.name) + "</p>" : "") + "</div>" +
-      '<div style="display:flex;gap:6px;flex-wrap:wrap">' + projBindBtn +
+      '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+        '<button class="btn btn-sm" data-action="open-move-ws">' + icon("folder", 12) + "<span>" + esc(L("移动工作区…", "Move Workspace…")) + "</span></button>" + projBindBtn +
         '<button class="btn btn-sm" data-action="open-bind-repo" ' + (d.workspace.state !== "active" ? "disabled" : "") + ">" + icon("plus", 12) + "<span>" + esc(t("bindRepoBtn")) + "</span></button>" +
       "</div></div></div>" +
     (mergedRepoNames.length

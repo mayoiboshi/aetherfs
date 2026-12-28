@@ -199,3 +199,73 @@ fn cli_project_spawn_repo_workflow() {
     );
     assert_eq!(bad.status.code(), Some(2));
 }
+
+#[test]
+fn move_workspace_previews_guards_source_and_preserves_context() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let src = afs_json(&home, &["project", "create", "Source"]);
+    let dst = afs_json(&home, &["project", "create", "Destination", "--no-default-ws"]);
+    let ws = src["project"]["default_ws_id"].as_str().unwrap();
+    let from = src["project"]["project_id"].as_str().unwrap();
+    let to = dst["project"]["project_id"].as_str().unwrap();
+    let args = ["project", "move-workspace", "--ws", ws, "--from", from, "--to", to];
+    let mut preview = args.to_vec();
+    preview.push("--dry-run");
+    let plan = afs_json(&home, &preview);
+    assert_eq!(plan["dry_run"], true);
+    assert_eq!(plan["target_default_ws_id"], ws);
+    let ctx = || afs_json(&home, &["context", "--ws", ws])["project"]["project_id"].clone();
+    assert_eq!(ctx(), from);
+    assert_eq!(afs_json(&home, &args)["changed"], true);
+    assert_eq!(ctx(), to);
+    assert_eq!(afs(&home, &args).status.code(), Some(3));
+    assert_eq!(ctx(), to);
+}
+
+#[test]
+fn edit_asset_title_by_id_and_read_it_in_new_processes() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("data");
+    let project = afs_json(&home, &["project", "create", "Collection"]);
+    let project_id = project["project"]["project_id"].as_str().unwrap();
+    let ws = project["project"]["default_ws_id"].as_str().unwrap();
+    let src = temp.path().join("sample.dat");
+    fs::write(&src, b"shared file").unwrap();
+    let data = afs_json(
+        &home,
+        &[
+            "asset",
+            "import",
+            "--project",
+            project_id,
+            src.to_str().unwrap(),
+        ],
+    );
+    let id = data["asset_id"].as_str().unwrap();
+    assert_eq!(data["asset"]["display_name"], "sample.dat");
+    afs_json(&home, &["asset", "mount", "--ws", ws, id]);
+    let title = "Project / v5: 日本語";
+    let args = ["asset", "set-display-name", "--project", project_id, id];
+    assert!(!afs(&home, &args).status.success());
+    let renamed = afs_json(&home, &[&args[..], &["--display-name", title]].concat());
+    assert_eq!(renamed["mount_path"], "inputs/sample.dat");
+    assert_eq!(renamed["asset"]["display_name"], title);
+    assert_eq!(renamed["asset"]["digest"], data["asset"]["digest"]);
+    let ctx = afs_json(&home, &["context", "--ws", ws]);
+    assert_eq!(ctx["mounted_assets"][0]["display_name"], title);
+    assert_eq!(ctx["mounted_assets"][0]["name"], "sample.dat");
+    let stale = afs(
+        &home,
+        &[&args[..], &["--reset", "--if-current", "sample.dat"]].concat(),
+    );
+    assert_eq!(stale.status.code(), Some(3));
+    assert_eq!(
+        afs_json(&home, &["asset", "list", "--project", project_id])["assets"][0]["display_name"],
+        title
+    );
+    assert_eq!(
+        afs_json(&home, &[&args[..], &["--reset"]].concat())["asset"]["display_name"],
+        "sample.dat"
+    );
+}

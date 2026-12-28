@@ -10,10 +10,13 @@ use tempfile::TempDir;
 use crate::*;
 
 mod safety;
+mod symlink_restore;
 mod assets;
 mod scratch_safety;
 mod delivery_safety;
+mod delivery_lifecycle;
 mod delete_safety;
+mod project_move;
 mod remote_url;
 mod stage1;
 mod stage2;
@@ -732,7 +735,7 @@ fn test_7_apply_git_modes_and_generic_target_conflicts() {
     assert_eq!(replay.commit_oid, applied.commit_oid);
 
     // Existing branch conflict in dry-run prevents plan creation.
-    let delivery2 = mgr
+    let unchanged = mgr
         .delivery_create(DeliveryCreateRequest {
             ws_id: ws.workspace.ws_id.clone(),
             title: "branch conflict".into(),
@@ -741,10 +744,11 @@ fn test_7_apply_git_modes_and_generic_target_conflicts() {
             commit_message: Some("agent feature commit".into()),
             branch: Some(expected_branch.clone()),
         })
-        .unwrap();
+        .unwrap_err();
+    assert_eq!(unchanged.error_code(), "DELIVERY_UNCHANGED");
     let conflict_plan = mgr
         .apply_delivery_dry_run(DeliveryApplyDryRunRequest {
-            delivery_id: delivery2.delivery.delivery_id,
+            delivery_id: delivery.delivery.delivery_id.clone(),
             branch: Some(expected_branch.clone()),
             target_dir: None,
         })

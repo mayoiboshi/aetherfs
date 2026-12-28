@@ -239,15 +239,18 @@ impl WorkspaceManager {
         }
         let work = self.workspace_paths(ws_id)?.work;
         if work.join(".git").is_dir() && !review.is_empty() {
-            let mut paths =
-                crate::git_util::git_paths(&work, &["ls-files", "-z", "--", "artifacts"])?;
-            if !self.store.db().managed_artifacts(ws_id)? {
-                paths.extend(untracked_artifacts(&work)?);
-            }
-            paths.retain(|p| work.join(p).symlink_metadata().is_ok());
-            mark_git_paths(&mut review, paths);
+            mark_git_paths(&mut review, self.artifact_git_paths(ws_id, &work)?);
         }
         Ok(review.into_values().collect())
+    }
+
+    pub(crate) fn artifact_git_paths(&self, ws_id: &str, work: &Path) -> Result<Vec<String>, WorkspaceError> {
+        let mut paths = crate::git_util::git_paths(work, &["ls-files", "-z", "--", "artifacts"])?;
+        if !self.store.db().managed_artifacts(ws_id)? {
+            paths.extend(untracked_artifacts(work)?);
+        }
+        paths.retain(|p| work.join(p).symlink_metadata().is_ok());
+        Ok(paths)
     }
 
     /// Freezes an immutable delivery checkpoint, candidate repo commits/bundles, and published artifact versions.
@@ -260,6 +263,7 @@ impl WorkspaceManager {
             return Err(WorkspaceError::UsageError("delivery title must not be empty".into()));
         }
         let _guard = self.workspace_guard(&req.ws_id, false)?;
+        let _finalizing = self.finalization_guard(&req.ws_id)?;
         let ws = self.get_workspace(&req.ws_id)?;
         if ws.state != "active" {
             return Err(WorkspaceError::PolicyRefusal {
@@ -280,7 +284,11 @@ impl WorkspaceManager {
         };
 
         let versions = self.store.db().list_artifact_versions(&req.ws_id, None)?;
-        let checkpoint = self.checkpoint_inner(&req.ws_id, Some(format!("delivery: {}", req.title)))?;
+        let checkpoint = self.checkpoint_checked(
+            &req.ws_id,
+            Some(format!("delivery: {}", req.title)),
+            |entries, git, shared| self.check_delivery_changes(&ws, entries, git, shared, &versions),
+        )?;
         self.freeze_checkpoint(req, &ws, checkpoint.snapshot, branch_default, versions)
     }
 
@@ -408,19 +416,9 @@ impl WorkspaceManager {
                 });
             }
 
-            let mut latest_by_path: BTreeMap<String, aetherfs_cas::ArtifactVersionRecord> =
-                BTreeMap::new();
-            for ver in versions {
-                let replace = latest_by_path
-                    .get(&ver.rel_path)
-                    .map(|cur| ver.version_num > cur.version_num)
-                    .unwrap_or(true);
-                if replace {
-                    latest_by_path.insert(ver.rel_path.clone(), ver);
-                }
-            }
             let mut delivery_artifacts = Vec::new();
-            for (_, ver) in latest_by_path {
+            for ver in crate::delivery_lifecycle::latest_publications(&versions).into_values() {
+                let ver = ver.clone();
                 let _ = self.published_version_file(&req.ws_id, &ver.version_id)?;
                 delivery_artifacts.push(DeliveryArtifactRecord {
                     delivery_id: delivery_id.clone(),
@@ -483,12 +481,7 @@ impl WorkspaceManager {
     }
 
     pub fn delivery_show(&self, delivery_id: &str) -> Result<DeliveryDetail, WorkspaceError> {
-        validate_component(delivery_id, "delivery_id")?;
-        let delivery = self
-            .store
-            .db()
-            .get_delivery(delivery_id)?
-            .ok_or_else(|| WorkspaceError::NotFound(format!("delivery `{delivery_id}` not found")))?;
+        let delivery = self.delivery_record(delivery_id)?;
         let repos = self.store.db().list_delivery_repos(delivery_id)?;
         let artifacts = self.store.db().list_delivery_artifacts(delivery_id)?;
         let plans = self.store.db().list_apply_plans(Some(delivery_id), None)?;

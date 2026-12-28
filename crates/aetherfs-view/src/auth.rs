@@ -12,7 +12,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::handlers::error_response;
 
-pub const SESSION_COOKIE_NAME: &str = "aetherfs_session";
+// Cookies are scoped by host and path, not port. A dev login or logout
+// on loopback must never replace the stable browser session.
+pub const SESSION_COOKIE_NAME: &str = if cfg!(feature = "dev-instance") {
+    "aetherfs_dev_session"
+} else {
+    "aetherfs_session"
+};
 pub const SESSION_TTL_SECS: u64 = 2_592_000;
 const MAX_SESSIONS: usize = 20;
 const PASSWORD_ROUNDS: u32 = 100_000;

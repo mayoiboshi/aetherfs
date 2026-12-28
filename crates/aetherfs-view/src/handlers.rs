@@ -862,6 +862,32 @@ fn query_flag_enabled(value: Option<&str>) -> bool {
     )
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MoveWorkspaceBody {
+    to_project_id: String,
+    from_project_id: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+pub(crate) async fn move_workspace(
+    State(home): State<AetherHome>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<MoveWorkspaceBody>,
+) -> Result<Json<aetherfs_workspace::WorkspaceMove>, Response> {
+    tokio::task::spawn_blocking(move || {
+        let mgr = WorkspaceManager::open(home).map_err(workspace_error_response)?;
+        // A null source explicitly means "ungrouped", never unconditional.
+        let source = body.from_project_id.as_deref().unwrap_or("");
+        mgr.move_workspace(&id, &body.to_project_id, Some(source), body.dry_run)
+            .map(Json)
+            .map_err(workspace_error_response)
+    })
+    .await
+    .map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
+}
+
 pub(crate) async fn delete_workspace(
     State(home): State<AetherHome>,
     AxumPath(id): AxumPath<String>,
@@ -1765,6 +1791,27 @@ pub(crate) async fn create_workspace_delivery(
         })
         .map(crate::delivery_status::detail).map(Json)
         .map_err(workspace_error_response)
+    })
+    .await
+    .map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RevokeDeliveryBody {
+    ws_id: String,
+}
+
+pub(crate) async fn revoke_delivery(
+    State(home): State<AetherHome>,
+    AxumPath(delivery_id): AxumPath<String>,
+    Json(body): Json<RevokeDeliveryBody>,
+) -> Result<Json<Value>, Response> {
+    tokio::task::spawn_blocking(move || {
+        let mgr = WorkspaceManager::open(home).map_err(workspace_error_response)?;
+        let record = mgr.delivery_revoke(&delivery_id, Some(&body.ws_id))
+            .map_err(workspace_error_response)?;
+        Ok(Json(json!({"delivery": record, "revoked": true})))
     })
     .await
     .map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?

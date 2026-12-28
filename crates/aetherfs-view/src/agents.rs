@@ -87,6 +87,8 @@ struct DesktopSpec {
     cli_names: &'static [&'static str],
 }
 
+const LOCAL_CLI: &str = if cfg!(feature = "dev-instance") { "afs-dev" } else { "afs" };
+
 const DEEPSEEK: DesktopSpec = DesktopSpec {
     id: "deepseek",
     name: "DeepSeek Harness",
@@ -861,7 +863,7 @@ pub fn launch_agent_for_workspace(
     // The CLI obtains the lifetime lease on startup. Reject an already busy
     // target here as well, before opening any external application.
     drop(mgr.writer_guard(id).map_err(workspace_err_tuple)?);
-    let short_command = format!("afs {} {}", agent, shell_quote(&ws.ws_id));
+    let short_command = format!("{LOCAL_CLI} {} {}", agent, shell_quote(&ws.ws_id));
     let mocked = std::env::var_os("AETHERFS_TEST_LAUNCH_AGENT_MOCK").is_some_and(|v| !v.is_empty());
 
     let verified = discover_cli_binaries(spec);
@@ -1095,9 +1097,9 @@ fn launch_desktop(
         }
     }
     let short_command = if agent == "deepseek" {
-        format!("afs dsh --ws {}", shell_quote(&ws.ws_id))
+        format!("{LOCAL_CLI} dsh --ws {}", shell_quote(&ws.ws_id))
     } else {
-        format!("afs {} {}", agent, shell_quote(&ws.ws_id))
+        format!("{LOCAL_CLI} {} {}", agent, shell_quote(&ws.ws_id))
     };
     Ok(json!({
         "ok": true, "launched": true, "mocked": mocked,

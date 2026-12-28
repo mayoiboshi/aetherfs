@@ -66,6 +66,35 @@ pub(crate) async fn import(
     .await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DisplayName {
+    display_name: Option<String>,
+    #[serde(default)]
+    reset: bool,
+    expected_display_name: Option<String>,
+}
+
+pub(crate) async fn set_display_name(
+    State(home): State<AetherHome>,
+    Path((project, id)): Pair,
+    Json(body): Json<DisplayName>,
+) -> ResultJson {
+    if body.reset == body.display_name.is_some() {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_DISPLAY_NAME",
+            "Supply a display_name or explicitly request reset.",
+        ));
+    }
+    run(home, move |mgr| {
+        let asset = mgr.set_asset_display_name(
+            &project, &id, body.display_name.as_deref(), body.expected_display_name.as_deref(),
+        )?;
+        Ok(json!({"asset_id":id,"project_id":project,"mount_path":format!("inputs/{}",asset.name),"asset":asset}))
+    }).await
+}
+
 pub(crate) async fn verify(
     State(home): State<AetherHome>,
     Path((project, id)): Pair,

@@ -258,7 +258,7 @@ function renderCodeReaderInner() {
 
 function renderCodeViewTab() {
   const cv = state.codeView;
-  const deliveries = sortedDeliveries();
+  const deliveries = sortedDeliveries(true);
   if (cv.sourceKind === "delivery" && !cv.sourceDeliveryId && deliveries.length) cv.sourceDeliveryId = deliveries[0].delivery_id;
   const isDelivery = cv.sourceKind === "delivery";
   const tree = cv.tree;

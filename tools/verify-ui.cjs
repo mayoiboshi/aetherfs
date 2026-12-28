@@ -22,6 +22,8 @@ let server, browser
 async function main() {
   const checkDelivery=process.argv.includes('--delivery')
   const checkAssets=process.argv.includes('--assets')
+  const checkLifecycle=process.argv.includes('--lifecycle')
+  const checkMove=process.argv.includes('--move')
   const checkHarness=process.argv.includes('--harness')
   if(checkHarness)env.AETHERFS_TEST_LAUNCH_AGENT_MOCK='1'
   const src = join(base,'project')
@@ -62,7 +64,8 @@ async function main() {
   // Exercise the real open API while keeping Finder out of the test fixture.
   const uiDir = join(base,'ui')
   fs.mkdirSync(uiDir)
-  fs.writeFileSync(join(uiDir,'open'), '#!/bin/sh\nprintf "%s" "$1" > "$HOME/finder-target"\n', {mode:0o755})
+  // Only publish a complete result. Creation and the first write can race the observer.
+  fs.writeFileSync(join(uiDir,'open'), '#!/bin/sh\ntmp="$HOME/finder-target.$$"\nprintf "%s" "$1" > "$tmp" && /bin/mv "$tmp" "$HOME/finder-target"\n', {mode:0o755})
   const relativeHome=process.argv.includes('--alias')?'../alias/home':'../home'
   server = spawn(afs,['--home',relativeHome,'--json','ui','--port','0'],{
     env:{...env,PATH:uiDir+':'+env.PATH},cwd:uiDir
@@ -91,12 +94,14 @@ async function main() {
       return route.continue()
     }
     if(checkHarness && path.endsWith('/launch-agent')) return route.continue()
+    if(checkLifecycle && (path==='/api/workspaces/'+b+'/deliveries'||path==='/api/deliveries/'+delivery.delivery.delivery_id+'/revoke')) return route.continue()
+    if(checkMove && /^\/api\/workspaces\/ws-[a-f0-9]+\/move$/.test(path)) return route.continue()
     if(checkHarness && path==='/api/agents') return route.continue()
     if(path==='/api/agents')return route.fulfill({json:{agents:[{id:'codex',name:'Codex',desktop_app_installed:true,
       cli_binaries:[{path:'demo',version:'1',origin:'standalone_cli'}],supports_cwd_deeplink:true}]}})
     if(path===deny)return route.fulfill({status:500,json:{message:'deliberate load failure'}})
     // All paths point to the private test home. Never invoke the native picker or Finder.
-    if(checkAssets && /^\/api\/(projects|workspaces)\/[^/]+\/assets(\/[^/]+(\/(mount|unmount|verify))?)?$/.test(path)) return route.continue()
+    if(checkAssets && /^\/api\/(projects|workspaces)\/[^/]+\/assets(\/[^/]+(\/(mount|unmount|verify|display-name))?)?$/.test(path)) return route.continue()
     if(req.method()!=='GET' && path!=='/api/open' && !path.endsWith('/apply/preview')){
       writes.push({path,body:req.postDataJSON()})
       return route.fulfill({status:409,json:{message:'test intercepted'}})
@@ -112,6 +117,121 @@ async function main() {
   const button=k=>page.locator('[data-action="'+k+'"]').first()
   const select=id=>page.locator('#sidebar [data-select-ws="'+id+'"]').click()
   const ready=()=>button('open-create-delivery').waitFor({state:'visible'})
+  if (checkLifecycle) {
+    const did=delivery.delivery.delivery_id
+    const save=async title=>{
+      await button('open-create-delivery').click()
+      await page.fill('#md_title',title)
+      await button('submit-delivery').click()
+      await page.waitForSelector('#md_title',{state:'detached'})
+    }
+    const shot=async name=>{
+      if(process.env.AFS_TEST_SCREEN_DIR)await page.screenshot({path:join(process.env.AFS_TEST_SCREEN_DIR,name+'.png'),animations:'disabled'})
+    }
+    const count=()=>run('status','--ws',b).snapshots.length
+    const preview=run('apply','--delivery',did,'--target',join(base,'no-export'),'--dry-run')
+    const before=count()
+    const revoke='[data-revoke-delivery="'+did+'"]'
+    try {
+      await page.goto(url+'#/ws/'+b+'/deliveries')
+      await page.waitForSelector('.ds-receipt[data-stage="planned"]')
+      await save('Just a title')
+      await page.locator('#toastRoot [role=status]').filter({hasText:/未新增存档/}).waitFor()
+      assert.equal(count(),before)
+      assert.equal(run('delivery','list','--ws',b).count,1)
+      await page.click(revoke)
+      await page.keyboard.press('Escape')
+      assert.equal(run('delivery','show',did).delivery.status,'frozen')
+      await page.click(revoke)
+      await shot('revocation-confirm')
+      await button('submit-revoke-delivery').click()
+      await page.waitForSelector('.ds-receipt[data-stage="revoked"]')
+      assert.equal(await page.locator(revoke).count(),0)
+      assert.equal(await page.locator('[data-apply-delivery]').count(),0)
+      assert.equal(count(),before)
+      assert.equal(run('context','--ws',b).latest_delivery,null)
+      assert.throws(()=>execFileSync(afs,['apply','--delivery',did,'--confirm',preview.plan_id],
+        {cwd:base,env,stdio:'pipe'}),/DELIVERY_REVOKED/)
+      assert.ok(!fs.existsSync(join(base,'no-export')))
+      await page.reload()
+      await page.waitForSelector('.ds-receipt[data-stage="revoked"]')
+      await shot('revocation-receipt')
+      await page.click('[data-tab="history"]')
+      await page.waitForSelector('.ds-history-link [data-stage="revoked"]')
+      await page.click('[data-tab="task"]')
+      assert.equal(await page.locator('#reviewSource option[value="'+did+'"]').count(),0)
+      assert.equal(await button('open-latest-apply').isDisabled(),true)
+      await save('Fresh release')
+      await page.waitForSelector('.ds-receipt[data-stage="frozen"]')
+      assert.equal(count(),before+1)
+      assert.equal(await page.locator('[data-select-delivery]').count(),2)
+      assert.equal(await page.locator('[data-tab="deliveries"] .count-pill').innerText(),'2')
+      const next=run('context','--ws',b).latest_delivery.delivery_id
+      assert.notEqual(next,did)
+      await page.click('[data-apply-delivery="'+next+'"]')
+      assert.equal(await page.locator('#ma_deliveryId option[value="'+did+'"]').count(),0)
+      await button('close-modal').click()
+      await page.click('[data-select-delivery="'+did+'"]')
+      await page.waitForSelector('.ds-receipt[data-stage="revoked"]')
+      await button('toggle-theme').click()
+      await button('toggle-lang').click()
+      assert.match(await page.locator('.ds-receipt').innerText(),/Revoked/)
+      await page.setViewportSize({width:390,height:844})
+      await page.waitForFunction(()=>document.getElementById('sidebar').getBoundingClientRect().right<1)
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true)
+      await shot('revocation-narrow')
+      assert.deepEqual(errors,[])
+      assert.deepEqual(writes,[])
+      console.log('Duplicate freeze, revoke/cancel, stale plan, history and re-finalization passed')
+    } catch(e) {
+      await shot('lifecycle-error')
+      if(errors.length)console.error(errors)
+      throw e
+    }
+    return
+  }
+  if (checkMove) {
+    const from=run('project','create','Source').project
+    const to=run('project','create','Tools & <More>','--no-default-ws').project
+    const id=from.default_ws_id
+    const show=p=>run('project','show',p.project_id)
+    const moveButton=button('submit-move-ws')
+    await page.goto(url+'#/ws/'+id+'/space')
+    await button('open-move-ws').click()
+    assert.equal(await moveButton.isDisabled(),true)
+    assert.equal(await page.locator('#moveWsTarget option[value="'+from.project_id+'"]').count(),0)
+    await page.selectOption('#moveWsTarget',to.project_id)
+    await page.waitForSelector('[data-action="submit-move-ws"]:enabled')
+    assert.equal(show(from).project.default_ws_id,id)
+    assert.equal(show(to).workspaces.length,0)
+    if(process.env.AFS_TEST_SCREEN_DIR) await page.screenshot({path:join(process.env.AFS_TEST_SCREEN_DIR,'move.png')})
+    await page.keyboard.press('Escape')
+    assert.equal(show(to).workspaces.length,0)
+    await button('open-move-ws').click()
+    await page.selectOption('#moveWsTarget',to.project_id)
+    await moveButton.click()
+    await page.waitForSelector('#moveWsTarget',{state:'detached'})
+    await page.waitForSelector('#proj-children-'+to.project_id+' [data-select-ws="'+id+'"]')
+    assert.ok(page.url().includes('/ws/'+id+'/space'))
+    assert.equal(show(from).project.default_ws_id,null)
+    assert.equal(show(to).project.default_ws_id,id)
+    assert.equal(show(to).workspaces.length,1)
+    await button('toggle-theme').click()
+    await button('toggle-lang').click()
+    await button('open-move-ws').click()
+    await page.selectOption('#moveWsTarget',from.project_id)
+    await page.waitForSelector('[data-action="submit-move-ws"]:enabled')
+    assert.match(await page.locator('#modalDialogTitle').innerText(),/Move Workspace/)
+    await page.setViewportSize({width:390,height:844})
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true)
+    if(process.env.AFS_TEST_SCREEN_DIR)await page.screenshot({path:join(process.env.AFS_TEST_SCREEN_DIR,'move-narrow.png'),animations:'disabled'})
+    await page.keyboard.press('Escape')
+    assert.equal(show(to).project.default_ws_id,id)
+    assert.deepEqual(errors,[])
+    assert.deepEqual(writes,[])
+    console.log('Workspace move preview, cancel, defaults and selection passed')
+    return
+  }
   if(checkDelivery){
     try {
       await checkDeliveryStates({page,url,src,b,delivery,multi,suite,button,hold,resume})
@@ -355,6 +475,31 @@ async function checkAssetLibrary(page,url) {
   assert.equal(list(b).length,0)
   assert.equal(await page.locator('.asset-description strong').textContent(),title)
   assert.equal(await page.locator('.asset-description demo').count(),0)
+  assert.equal(asset.display_name,title)
+  const alias='展示 / 日本語 & <demo> 「新しい名前」'
+  const edit=page.locator('#appView [data-asset-title]')
+  await click('edit-name')
+  assert.equal(await edit.inputValue(),title)
+  await edit.fill('未保存')
+  await edit.press('Escape')
+  assert.equal(list(a)[0].display_name,title)
+  await click('edit-name')
+  await edit.fill('  ')
+  await edit.press('Enter')
+  await page.waitForSelector('.asset-name-editor [role=alert]')
+  await edit.fill(alias)
+  assert.equal(await page.locator('.asset-name-editor [role=alert]').count(),0)
+  await shot('asset-name-editor')
+  await edit.press('Enter')
+  await edit.waitFor({state:'detached'})
+  await page.waitForSelector('.asset-library[aria-busy="false"]')
+  assert.equal(list(a)[0].display_name,alias)
+  assert.equal(list(a)[0].name,title)
+  assert.equal(await page.locator('.asset-path code').innerText(),'inputs/'+title)
+  assert.equal(await page.locator('.asset-description demo').count(),0)
+  await page.reload()
+  await page.waitForSelector('.asset-description strong')
+  assert.equal(await page.locator('.asset-description strong').innerText(),alias)
   await click('more')
   assert.equal(await lib('remove').isDisabled(),true)
   const response=page.waitForResponse(r=>r.url().endsWith('/verify'))
@@ -366,6 +511,8 @@ async function checkAssetLibrary(page,url) {
   assert.doesNotMatch(await page.locator('#inputsTreeList').innerText(),/large.dat/)
   await lib('shared').click()
   await open(b)
+  assert.equal(await page.locator('.asset-description strong').innerText(),alias)
+  assert.equal(await page.locator('.asset-path code').innerText(),title)
   await click('mount')
   assert.equal(list(b)[0].asset_id,asset.asset_id)
   assert.equal(list(a)[0].workspace_count,2)
@@ -380,6 +527,11 @@ async function checkAssetLibrary(page,url) {
   await page.locator('[data-action="toggle-lang"]').first().click()
   assert.match(await lib('unmount').innerText(),/Unmount/)
   await page.setViewportSize({width:390,height:810})
+  await page.waitForFunction(()=>document.getElementById('sidebar').getBoundingClientRect().right<1)
+  await click('edit-name')
+  await fits()
+  await shot('asset-name-mobile')
+  await click('cancel-name')
   await click('more')
   await fits()
   await page.waitForFunction(()=>document.getElementById('sidebar').getBoundingClientRect().right<1)
@@ -396,6 +548,7 @@ async function checkAssetLibrary(page,url) {
   await page.locator('[data-tab="history"]').click()
   await page.waitForSelector('.tl-row')
   assert.match(await page.locator('.tl-row').first().innerText(),/1 份共享素材/)
+  assert.ok((await page.locator('.tl-row [title]').evaluateAll(els=>els.map(el=>el.title))).includes(alias))
   await open(a)
   await click('unmount')
   assert.equal(list(a).length,0)
@@ -405,6 +558,16 @@ async function checkAssetLibrary(page,url) {
   await config.click()
   await page.locator('#modalRoot [data-lib="manage"]').click()
   const modal=key=>page.locator('#modalRoot [data-lib="'+key+'"]').first()
+  await modal('edit-name').click()
+  const modalEdit=page.locator('#modalRoot [data-asset-title]')
+  assert.equal(await modalEdit.inputValue(),alias)
+  await modal('reset-name').click()
+  assert.equal(await modalEdit.inputValue(),title)
+  await modal('save-name').click()
+  await modalEdit.waitFor({state:'detached'})
+  await page.waitForSelector('#modalRoot .asset-library[aria-busy="false"]')
+  assert.equal(run('asset','list','--project',p.project_id).assets[0].display_name,title)
+  assert.equal(run('asset','list','--project',p.project_id).assets[0].snapshot_count,1)
   await modal('new').click()
   await page.fill('#modalRoot #libSource',join(root,'large.dat'))
   await modal('import').click()
@@ -416,7 +579,7 @@ async function checkAssetLibrary(page,url) {
   await row.waitFor({state:'detached'})
   assert.equal(run('asset','list','--project',p.project_id).count,1)
   assert.equal(fs.statSync(join(root,'large.dat')).size,asset.logical_bytes)
-  console.log('PASS  library import, two mounts, verification, read-only file, per-workspace detach, checkpoint retention, project settings, delete, themes, English and narrow screen')
+  console.log('PASS  library import, display name edit/reset, mount identity, history, read-only file, detach, project settings, delete, themes, English and narrow screen')
 }
 
 async function checkDesktopHarness(page,url,alpha,beta,button,select) {
@@ -544,7 +707,10 @@ async function checkDeliveryStates({page,url,src,b,delivery,multi,suite,button,h
     await click('apply-delivery-confirm')
     await modal.locator('[data-receipt-detail]').waitFor()
   }
+  const draft=join(run('status','--ws',b).paths.work,'artifacts','report.md')
+  fs.writeFileSync(draft,'Third draft')
   const another=run('delivery','create','--ws',b,'--title','1.7.0 · 设计调整').delivery.delivery_id
+  fs.writeFileSync(draft,'Fourth draft')
   const pending=run('delivery','create','--ws',b,'--title','1.8.0 · 导出图标').delivery.delivery_id
   const tryPath=join(base,'review draft')
   run('apply','--delivery',pending,'--target',tryPath,'--dry-run')
@@ -589,6 +755,7 @@ async function checkDeliveryStates({page,url,src,b,delivery,multi,suite,button,h
   await shot('delivery-3-confirm')
   await modal.locator('[data-receipt-detail]').click()
   await shown('applied')
+  assert.equal(await page.locator('[data-revoke-delivery]').count(),0)
   assert.equal(await main().first().getAttribute('data-main'),'not_merged')
   assert.equal(await page.locator('.ds-branch code').first().textContent(),branch)
   assert.equal(await page.locator(receipt+' .ds-location code').first().getAttribute('title'),src)

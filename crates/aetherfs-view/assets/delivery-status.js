@@ -4,9 +4,11 @@ function isDelivered(status) {
   return status === "applied" || status === "completed";
 }
 function deliveryStage(del) {
+  if (del?.status === "superseded") return "revoked";
   return del?.progress?.stage || (isDelivered(del?.status) ? "applied" : "frozen");
 }
 function stageName(stage) {
+  if (stage === "revoked") return L("已撤销","Revoked");
   if (stage === "applied") return L("已交付","Delivered");
   if (stage === "planned") return L("已预检","Preflight passed");
   return L("已定稿","Finalized");
@@ -23,6 +25,7 @@ function planTarget(plan) {
   return plan?.mode === "directory" ? plan.target_dir : plan?.target_branch;
 }
 function deliveryMark(stage) {
+  if (stage === "revoked") return '<span class="ds-status" data-stage="revoked">' + icon("clock",13) + esc(stageName(stage)) + '</span>';
   return `<span class="ds-status" data-stage="${stage}">${icon(stage==="applied"?"checkCircle":stage==="planned"?"check":"lock",13)}${esc(stageName(stage))}</span>`;
 }
 function deliveryMenuRow(dv) {
@@ -130,6 +133,11 @@ function deliveryMilestones(dd) {
 }
 function deliveryReceipt(dd,compact=false,planId=null) {
   const del=dd.delivery, prog=del.progress||{}, stage=deliveryStage(del);
+  if (stage === "revoked") {
+    return '<div class="ds-receipt" data-stage="revoked">' + deliveryMark(stage) +
+      '<p class="ds-hint">' + esc(L("存档和文件仍可查看。此版本已停止交付，原预检已失效。",
+        "The checkpoint and files remain available. This version cannot be delivered and its previews have expired.")) + '</p></div>';
+  }
   const plans=dd.plans||[];
   const applied=plans.filter(p=>isDelivered(p.status)&&(!planId||planId===p.plan_id))
     .sort((a,b)=>String(b.updated_at).localeCompare(String(a.updated_at)));

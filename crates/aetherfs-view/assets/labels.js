@@ -44,6 +44,7 @@ const ICONS = {
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2-3 4"/><circle cx="12" cy="17" r="0.5"/>',
   keyboard: '<rect x="2" y="5" width="20" height="14" rx="2"/><line x1="6" y1="9" x2="6.01" y2="9"/><line x1="10" y1="9" x2="10.01" y2="9"/><line x1="14" y1="9" x2="14.01" y2="9"/><line x1="18" y1="9" x2="18.01" y2="9"/><line x1="7" y1="15" x2="17" y2="15"/>',
   more: '<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>',
+  pencil: '<path d="m15 5 4 4M4 20l4.6-1.1L20 7.5a2.83 2.83 0 0 0-4-4L4.9 15.3 4 20Z"/>',
   sliders: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>'
 };
 
@@ -306,7 +307,7 @@ const I18N = {
     "createProjectSubmit": "创建项目",
     "creatingBtn": "正在创建…",
     "deliveryModalTitle": "保存定稿版本",
-    "deliveryModalSub": "把当前代码与已发布文档保存为不可修改的版本，后续可安全交付到仓库。",
+    "deliveryModalSub": "保存当前文件和已发布产物。与上一份有效定稿内容相同时，自动跳过保存。",
     "fieldDelivTitle": "标题",
     "fieldDelivTitlePh": "例如：登录接口修复与联调报告",
     "fieldDelivSummary": "交付说明",
@@ -624,7 +625,7 @@ const I18N = {
     "createProjectSubmit": "Create Project",
     "creatingBtn": "Creating…",
     "deliveryModalTitle": "Freeze Immutable Delivery",
-    "deliveryModalSub": "Lock your current code and published documents into an immutable version that can be delivered to a repo.",
+    "deliveryModalSub": "Freeze current files and published artifacts. Identical content to the last active delivery will be skipped.",
     "fieldDelivTitle": "Title",
     "fieldDelivTitlePh": "e.g. Login fix and integration report",
     "fieldDelivSummary": "Summary",
