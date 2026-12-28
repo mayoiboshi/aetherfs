@@ -1145,13 +1145,15 @@ function renderModalInner(root, m) {
 
     const d = (state.detailResp && state.detailResp.detail) || null;
     const repoChanges = (state.detailResp && state.detailResp.repo_changes) || [];
-    const aheadRepos = repoChanges.filter(r => Number(r.commits_ahead || 0) > 0).length;
-    const dirtyRepos = (d.git_repos || []).filter(r => r.dirty).length;
+    const repoStats = repoScopeStats(repoChanges);
     const draftFiles = deliverablesList(state.detailResp).filter(f => !f.published).length;
     const summaryBits = [];
     if (repoChanges.length) {
-      summaryBits.push('<span class="pill pill-green">' + esc(L(aheadRepos + " 个仓库有新提交", aheadRepos + " repos ahead")) + "</span>");
-      if (dirtyRepos > 0) summaryBits.push('<span class="pill pill-amber">' + esc(L(dirtyRepos + " 个仓库有未提交改动", dirtyRepos + " repos have uncommitted edits")) + "</span>");
+      summaryBits.push(["changed","uncommitted","since_delivery"].map(mode => {
+        const count = repoStats[mode];
+        const hint = scopeHint(mode,repoStats);
+        return '<span class="muted" title="' + esc(hint) + '">' + esc(count === null ? hint : scopeLabel(mode) + " " + count) + '</span>';
+      }).join(""));
     } else {
       summaryBits.push('<span class="pill">' + esc(L("普通目录 / 无 Git 新提交", "Folder workspace / no Git commits")) + "</span>");
     }
@@ -1164,7 +1166,7 @@ function renderModalInner(root, m) {
       '<div style="font-weight:600;font-size:12.5px;margin-bottom:6px">' + esc(L("本次定稿将包含", "What this snapshot will include")) + "</div>" +
       '<div class="chip-row" style="margin-bottom:6px">' + summaryBits.join("") + "</div>" +
       '<div class="muted" style="font-size:12px;line-height:1.5">' +
-        (dirtyRepos > 0 ? esc(L("未提交改动会自动补交为定稿提交。", "Uncommitted edits are committed into the frozen snapshot.")) + " " : "") +
+        (repoStats.uncommitted > 0 ? esc(L("未提交改动会保存在定稿副本中，工作区 Git 状态不变。", "The frozen copy includes uncommitted edits. Your Git working tree stays unchanged.")) + " " : "") +
         esc(L("目录仅导出已发布版本。未发布草稿 " + draftFiles + " 项。", "Only published versions export to folders. Unpublished drafts: " + draftFiles)) +
       "</div>" + artifactMatrix(state.detailResp.artifact_review, true) + extNote +
     "</div>";

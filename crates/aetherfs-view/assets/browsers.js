@@ -6,6 +6,46 @@ function codeApiBase() {
   return "/api/workspaces/" + encodeURIComponent(state.selectedWsId) + "/code-view";
 }
 
+// The live tree and the file reader must use the very same comparison.
+function codeCompareParam(cv) {
+  if (cv.sourceKind === "delivery") return "";
+  const mode = ["since_delivery","uncommitted"].includes(cv.filterMode) ? cv.filterMode : "cumulative";
+  return "&compare=" + mode;
+}
+
+function codeComparisonTitle(cv) {
+  if (cv.filterMode === "since_delivery") return L("最近定稿", "Latest freeze");
+  if (cv.filterMode === "uncommitted") return L("当前提交 HEAD", "Current commit (HEAD)");
+  return L("初始基线", "Initial baseline");
+}
+
+function codeFilterControl(cv, tree, isDelivery, stats) {
+  const n = tree ? tree.unfiltered_files ?? tree.total_files : "…";
+  const counts = {all:n, ...stats};
+  if (isDelivery) counts.changed = tree?.changed_files ?? "…";
+  else if (tree && cv.filterMode !== "all") counts[cv.filterMode] = tree.changed_files;
+  const modes = isDelivery ? ["all","changed"] : ["all","changed","uncommitted","since_delivery"];
+  return '<div class="filter-seg code-scopes" role="group" aria-label="' + esc(L("代码对比范围", "Code comparison")) + '">' +
+    modes.map(mode => {
+      const active = cv.filterMode === mode;
+      const disabled = counts[mode] === null;
+      const label = isDelivery && mode === "changed" ? L("定稿改动", "Frozen changes") : scopeLabel(mode);
+      const title = isDelivery || mode === "all" ? label : scopeHint(mode, stats);
+      const count = disabled ? "—" : counts[mode];
+      return `<button type="button" data-code-filter="${mode}" aria-pressed="${active}" class="${active?"active":""}" title="${esc(title)}" ${disabled?"disabled":""}>${esc(label)} <span>${esc(String(count))}</span></button>`;
+    }).join("") + '</div>';
+}
+
+function codeEmptyHint(cv) {
+  if (cv.sourceKind === "delivery" || cv.filterMode === "all") return t("codeEmptyTitle");
+  if (cv.filterMode === "uncommitted") return L("没有未提交改动", "No uncommitted changes");
+  if (cv.filterMode === "since_delivery") {
+    const stats = repoScopeStats(state.detailResp?.repo_changes || []);
+    return stats.since_delivery === null ? scopeHint("since_delivery",stats) : L("定稿后没有新改动", "No changes since the latest freeze");
+  }
+  return L("与初始基线一致", "Matches the initial baseline");
+}
+
 function resetCodeViewState(preserveSource) {
   const sk = preserveSource ? state.codeView.sourceKind : "live";
   const sd = preserveSource ? state.codeView.sourceDeliveryId : "";
@@ -41,13 +81,16 @@ async function ensureCodeTreeLoaded(force) {
     if (ds.length) cv.sourceDeliveryId = ds[0].delivery_id;
   }
   const sourceKey = cv.sourceKind === "delivery" ? "delivery:" + cv.sourceDeliveryId : "live";
-  const key = sourceKey + ":" + cv.filterMode;
+  const key = state.selectedWsId + ":" + sourceKey + ":" + cv.filterMode;
   if (cv.loading && cv.loadingKey === key) return;
   if (cv.tree && cv.loadedKey === key && !force && !cv.loading) return;
   if (cv.loadedKey !== key) {
     cv.tree = null;
     cv.file = null;
     cv.fileLoading = false;
+    cv.fileError = null;
+    cv.collapsed = {};
+    cv.collapsedInited = false;
     state._codeFileReqSeq = (state._codeFileReqSeq || 0) + 1;
   }
   cv.loadingKey = key;
@@ -56,8 +99,8 @@ async function ensureCodeTreeLoaded(force) {
   const seq = (state._codeReqSeq = (state._codeReqSeq || 0) + 1);
   refreshCurrentView();
   try {
-    const changedOnly = cv.filterMode === "changed" ? "1" : "0";
-    const tree = await apiFetch(codeApiBase() + "/tree?changed_only=" + changedOnly);
+    const changedOnly = cv.filterMode === "all" ? "0" : "1";
+    const tree = await apiFetch(codeApiBase() + "/tree?changed_only=" + changedOnly + codeCompareParam(cv));
     if (seq !== state._codeReqSeq || state.codeView !== cv) return;
     cv.tree = tree;
     cv.loadedKey = key;
@@ -65,12 +108,14 @@ async function ensureCodeTreeLoaded(force) {
       initTreeCollapsedState(tree);
       cv.collapsedInited = true;
     }
-    const stillThere = cv.selectedPath && tree.entries.some(e => e.path === cv.selectedPath);
+    const query = cv.search.trim().toLowerCase();
+    const visible = query ? tree.entries.filter(e => e.path.toLowerCase().includes(query)) : tree.entries;
+    const stillThere = cv.selectedPath && visible.some(e => e.path === cv.selectedPath);
     if (stillThere && (force || !cv.file)) {
       await selectCodeFile(cv.selectedPath);
     } else if (!stillThere) {
-      const firstChanged = tree.entries.find(e => e.change_status);
-      const target = (cv.filterMode === "changed" && tree.entries.length ? tree.entries[0] : (firstChanged || tree.entries[0]));
+      const firstChanged = visible.find(e => e.change_status);
+      const target = firstChanged || visible[0];
       if (target) {
         await selectCodeFile(target.path);
         return;
@@ -102,7 +147,7 @@ async function selectCodeFile(path) {
   const seq = (state._codeFileReqSeq = (state._codeFileReqSeq || 0) + 1);
   refreshCurrentView();
   try {
-    const file = await apiFetch(reqBase + "/file?path=" + encodeURIComponent(path));
+    const file = await apiFetch(reqBase + "/file?path=" + encodeURIComponent(path) + codeCompareParam(cv));
     if (seq !== state._codeFileReqSeq || state.codeView !== cv || cv.selectedPath !== path || reqBase !== codeApiBase()) return;
     cv.file = file;
     if (cv.mode === "diff" && !hasCodeDiff(file)) cv.mode = "final";
@@ -214,6 +259,10 @@ function renderCodeReaderInner() {
   if (cv.error) return '<div style="padding:16px"><div class="alert alert-amber" role="status">' + icon("info", 15) + '<div class="alert-body">' + esc(L("代码目录加载失败，请先点击左侧「重新加载」", "Code tree failed to load — click Reload on the left to retry.")) + "</div></div></div>";
   if (cv.fileError) return '<div style="padding:16px">' + renderInlineError(cv.fileError, L("加载文件内容失败", "Failed to load file"), "retry-code-file") + "</div>";
   if (!file) {
+    if (cv.loading) return '<div class="empty-note" role="status">' + esc(L("正在读取…","Loading…")) + '</div>';
+    if (cv.filterMode !== "all" && !cv.tree?.entries.length) {
+      return '<div class="empty-note code-empty" role="status">' + icon("checkCircle",28) + '<div>' + esc(codeEmptyHint(cv)) + '</div></div>';
+    }
     return '<div class="empty-note" style="padding:90px 24px">' + icon("code", 34) +
       '<div style="font-weight:600;color:var(--text);font-size:13.5px;margin:12px 0 6px">' + esc(t("codeEmptyTitle")) + '</div><div>' + esc(t("codeEmptyDesc")) + "</div></div>";
   }
@@ -246,7 +295,7 @@ function renderCodeReaderInner() {
 
   let body = "";
   if (viewMode === "diff") {
-    body = '<div style="background:var(--surface)">' + renderSideBySideDiff(file.diff_hunks, L("起始版本", "Baseline"), isDelivery ? L("定稿版本", "Finalized") : L("当前工作区", "Current workspace")) + "</div>";
+    body = '<div style="background:var(--surface)">' + renderSideBySideDiff(file.diff_hunks, codeComparisonTitle(cv), isDelivery ? L("定稿版本", "Finalized") : L("当前工作区", "Current workspace")) + "</div>";
   } else if (file.is_binary || file.content === null || file.content === undefined) {
     body = '<div class="empty-note" style="padding-top:90px">' + icon("file", 30) + "<div>" + esc(t("codeBinaryNote")) + "</div></div>";
   } else {
@@ -262,8 +311,7 @@ function renderCodeViewTab() {
   if (cv.sourceKind === "delivery" && !cv.sourceDeliveryId && deliveries.length) cv.sourceDeliveryId = deliveries[0].delivery_id;
   const isDelivery = cv.sourceKind === "delivery";
   const tree = cv.tree;
-  const totalN = tree ? (tree.unfiltered_files ?? tree.total_files) : 0;
-  const changedN = tree ? tree.changed_files : 0;
+  const stats = repoScopeStats(state.detailResp.repo_changes || []);
 
   const sourceOpts = ['<option value="live"' + (!isDelivery ? " selected" : "") + ">" + esc(t("codeSourceLive")) + "</option>"].concat(
     deliveries.map(dv => {
@@ -275,25 +323,25 @@ function renderCodeViewTab() {
 
   const matDisabled = cv.materializing || (!isDelivery && state.detailResp.detail.workspace.state !== "active");
 
-  const toolbar = '<div class="card code-toolbar" style="flex-direction:column;align-items:stretch;gap:10px">' +
-    '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
-      '<label class="muted" for="codeSourceSelect" style="font-size:12px;font-weight:600">' + icon(isDelivery ? "lock" : "zap", 14) + " " + esc(t("codeSourceLabel")) + "</label>" +
-      '<select class="input code-source-select" id="codeSourceSelect" aria-label="' + esc(t("codeSourceLabel")) + '">' + sourceOpts + "</select>" +
-      (isDelivery ? '<span class="pill pill-green">' + icon("lock", 11) + " " + esc(stageName(deliveryStage(deliveries.find(d=>d.delivery_id===cv.sourceDeliveryId))) + L(" · 只读"," · Read-only")) + "</span>" : '<span class="pill pill-blue">' + esc(t("codeCompareBase")) + "</span>") +
-    "</div>" +
-    '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">' +
-      '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
-        '<div class="filter-seg" style="width:270px">' +
-          '<button type="button" data-code-filter="all" aria-pressed="' + (cv.filterMode === "all" ? "true" : "false") + '" class="' + (cv.filterMode === "all" ? "active" : "") + '">' + esc(t("codeFilterAll", { n: totalN })) + "</button>" +
-          '<button type="button" data-code-filter="changed" aria-pressed="' + (cv.filterMode === "changed" ? "true" : "false") + '" class="' + (cv.filterMode === "changed" ? "active" : "") + '">' + esc(t("codeFilterChanged", { n: changedN })) + "</button>" +
-        "</div>" +
-        '<div class="search-box" style="width:240px">' + icon("search", 14) +
-          '<input type="search" id="codeSearchInput" aria-label="' + esc(L("搜索代码文件名", "Filter code files")) + '" placeholder="' + esc(t("codeSearchPh")) + '" value="' + esc(cv.search) + '">' +
-        "</div>" +
-      "</div>" +
-      '<button class="btn" data-action="materialize-code" ' + (matDisabled ? "disabled" : "") + ">" + icon("folder", 14) + "<span>" + esc(cv.materializing ? t("materializingCode") : t("materializeCodeBtn")) + "</span></button>" +
-    "</div>" +
-  "</div>";
+  const basis = isDelivery ? L("初始基线 → 所选定稿","Initial baseline → Selected freeze") :
+    codeComparisonTitle(cv) + L(" → 当前工作区", " → Working tree");
+  const hint = !isDelivery && (stats.unavailable || stats.since_delivery === null || (stats.partial && cv.filterMode === "since_delivery")) ?
+    '<span class="scope-note">' + esc(scopeHint("since_delivery",stats)) + '</span>' : "";
+  const merged = !isDelivery && stats.merged ? '<span class="repo-signal merged">' + icon("checkCircle",14) + esc(L("已合入 main","Merged into main")) + '</span>' : "";
+  const toolbar = `<div class="card code-toolbar live-code-tools">
+    <div class="code-source-group">
+      <label class="muted" for="codeSourceSelect">${icon(isDelivery?"lock":"code",14)} ${esc(t("codeSourceLabel"))}</label>
+      <select class="input code-source-select" id="codeSourceSelect" aria-label="${esc(t("codeSourceLabel"))}">${sourceOpts}</select>
+      <span class="scope-note code-basis">${esc(basis)}</span>${merged}${hint}
+      <button class="btn" data-action="materialize-code" ${matDisabled?"disabled":""}>${icon("folder",14)}<span>${esc(cv.materializing?t("materializingCode"):t("materializeCodeBtn"))}</span></button>
+    </div>
+    <div class="code-filter-group">
+      ${codeFilterControl(cv,tree,isDelivery,stats)}
+      <div class="search-box">${icon("search",14)}
+        <input type="search" id="codeSearchInput" aria-label="${esc(L("搜索代码文件名","Filter code files"))}" placeholder="${esc(t("codeSearchPh"))}" value="${esc(cv.search)}">
+      </div>
+    </div>
+  </div>`;
 
   const legendHtml = '<div class="code-legend" style="padding:2px 6px 8px;border-bottom:1px solid var(--border);margin-bottom:4px">' +
     '<span class="code-legend-item"><span class="tree-status ts-M">M</span><span>' + esc(L("修改", "Modified")) + "</span></span>" +
@@ -313,7 +361,7 @@ function renderCodeViewTab() {
     leftHtml += filtered.length ? renderCodeTreeNodes(buildCodeTreeModel(filtered), 0, cv.collapsed, q.length > 0)
       : '<div class="empty-note">' + esc(t("codeEmptyTitle")) + "</div>";
   } else {
-    leftHtml += '<div class="empty-note">' + esc(t("codeEmptyTitle")) + "</div>";
+    leftHtml += '<div class="empty-note">' + esc(codeEmptyHint(cv)) + "</div>";
   }
   leftHtml += "</div>";
   leftHtml += "</div>";

@@ -69,11 +69,8 @@ function renderSpaceAdminTab() {
     const b = baselines.find(x => x.rel_path === rel) || {};
     const ch = repoChanges.find(x => x.rel_path === rel) || {};
     const gl = gitLive.find(x => x.rel_path === rel) || {};
-    const ahead = Number(ch.commits_ahead || 0), changed = Number(ch.changed_files || 0);
     const branch = gl.branch || b.base_ref || (d.workspace.current_branch && rel === "." ? d.workspace.current_branch : "") || "—";
-    const statusHtml = (ahead || changed)
-      ? '<span class="pill pill-amber">' + esc(repoChangeSummaryText(ahead, changed)) + "</span>"
-      : '<span class="pill pill-green">' + esc(t("repoStateClean")) + "</span>";
+    const statusHtml = renderRepoStatus(ch);
     return "<tr>" +
       '<td style="font-weight:600">' + esc(rel === "." ? L("根目录", "Root folder") : rel) + "</td>" +
       '<td class="mono">' + esc(branch) + "</td>" +
@@ -104,7 +101,7 @@ function renderSpaceAdminTab() {
         '<button class="btn btn-sm" data-action="open-bind-repo" ' + (d.workspace.state !== "active" ? "disabled" : "") + ">" + icon("plus", 12) + "<span>" + esc(t("bindRepoBtn")) + "</span></button>" +
       "</div></div></div>" +
     (mergedRepoNames.length
-      ? '<div class="table-wrap"' + tableScrollAttrs() + '><table class="data-table"><thead><tr><th>' + esc(L("仓库目录", "Folder")) + "</th><th>" + esc(L("当前分支", "Branch")) + "</th><th>" + esc(L("状态", "Status")) + "</th><th>" + esc(L("来源", "Source")) + "</th></tr></thead><tbody>" + wsRepoTableRows + "</tbody></table></div>"
+      ? '<div class="table-wrap"' + tableScrollAttrs() + '><table class="data-table repo-status-table"><thead><tr><th>' + esc(L("仓库目录", "Folder")) + "</th><th>" + esc(L("当前分支", "Branch")) + "</th><th>" + esc(L("状态", "Status")) + "</th><th>" + esc(L("来源", "Source")) + "</th></tr></thead><tbody>" + wsRepoTableRows + "</tbody></table></div>"
       : '<div class="empty-note" style="padding:14px">' + esc(L("尚未添加 Git 仓库（当前为普通目录工作区）。点击「添加仓库」可从本地目录或 Git 链接添加。", "No Git repositories added yet. Click Add Repository to add from a local folder or Git URL.")) + "</div>") +
     '<div style="padding:0 16px 12px">' + advFold(L("查看底层基线与路径明细", "View Baseline & Path Details"), repoTechBody) + "</div>" +
   "</div>";

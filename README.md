@@ -229,7 +229,17 @@ HTTP API 对应端点：`GET/POST /api/workspaces/{id}/deliveries`、`GET /api/d
 
 ### 双模式只读代码视图（`repos-view`）
 
-AetherFS 提供统一逻辑代码树的只读查看方式（实时树对比固定 `base_commit`；冻结交付树基于 `snapshot_id` 不可变），不会污染 `work/`：
+实时工作区可以切换对比起点。选择某次定稿时，只展示当时的冻结代码与初始基线之间的差异。
+
+| 口径 | 对比起点 | 怎样理解 |
+|---|---|---|
+| 累计改动 | 工作区创建时的 Git 基线 | 包含已提交、已合入主线和当前的文件变化。合并后仍保留这段历史。 |
+| 未提交 | 当前仓库的 `HEAD` | Git 工作树状态，含已暂存、未暂存和未跟踪文件。 |
+| 定稿后 | 本工作区最近一份未撤销定稿的实际候选提交 | 包含定稿后提交的代码和仍在编辑的变化。普通存档不改变起点，撤销后回到上一有效定稿。 |
+
+三项统计可能重叠，不能直接相加。定稿可以包含当时未提交的文件，它们仍计入“未提交”。若定稿内容后来没有变化，“定稿后”为零。未定稿或缺少对应仓库时显示不可比较。已通过 AFS 交付且候选提交在来源仓库本地 `main` 历史中、定稿后没有新改动的仓库显示“已合入 main”。该检查不访问远端。
+
+工作区代码树与单文件接口均接受可选的 `compare=cumulative|uncommitted|since_delivery` 参数。默认保留累计口径。详情的 `repo_changes` 继续返回 `commits_ahead`、`changed_files`、`uncommitted_files`，并提供 `since_delivery_files`、`delivery_id`、`delivery_commit`、`main_status` 与 `comparison_unavailable`。没有有效定稿或暂时无法读取时，`since_delivery_files` 为 `null`。
 
 1. **Web UI「代码视图」**：运行 `afs ui --port 4739` 打开面板中的「代码视图」页签。统一展示单 Git 根仓库，或多仓结构（`repos/` 下的仓库在展示时去掉 `repos/` 前缀，平铺为 `<仓库名>/...`），支持查看分支/HEAD/dirty 摘要、文件列表与单文件 Git diff hunk。
 2. **CLI `afs view code` 外置只读目录**：在磁盘上物化一份同逻辑树的外部只读 APFS 克隆目录，方便在 Finder 或外部编辑器中只读查看：

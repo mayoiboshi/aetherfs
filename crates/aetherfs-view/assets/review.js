@@ -204,7 +204,7 @@ function renderCurrentTaskTab() {
   const hasGit = repos.length > 0;
   const changed = files.filter(x=>!x.root);
   const ahead = repos.reduce((sum,repo)=>sum+Number(repo.commits_ahead || 0),0);
-  const dirty = repos.reduce((sum,repo)=>sum+Number(repo.uncommitted_files || 0),0);
+  const counts = repoScopeStats(repos);
   const overlaps = changed.filter(x=>r.peers.some(p=>p.path===x.path));
   const goal = ctx.goal && !/填写本次任务/.test(ctx.goal) ? ctx.goal : "";
   const blockers = countRealBlockers(ctx.blockers || extractStatusBlockers(ctx.status_md || response.status_md));
@@ -218,10 +218,16 @@ function renderCurrentTaskTab() {
      <option value="" ${live?"selected":""}>${esc(L("工作副本","Working copy"))}</option>
      ${versions.map(v=>`<option value="${esc(v.delivery_id)}" ${v.delivery_id===r.source?"selected":""}>${esc(v.title+" · "+stageName(deliveryStage(v))+" · "+v.delivery_id.slice(-6))}</option>`).join("")}
     </select>${icon("chevron",12)}</div>` : "";
-  const stats = hasGit ?
-    `<div class="review-stats"><span>${icon("git",14)} ${ahead} ${esc(L("个新提交",ahead===1?"commit ahead":"commits ahead"))}</span><span>${icon("diff",14)} ${changed.length} ${esc(L("个文件变化",changed.length===1?"file changed":"files changed"))}</span>
-    ${live?`<span>${icon("doc",14)} ${dirty} ${esc(L("个未提交","uncommitted"))}</span>`:""}</div>`:"";
-  const sourceTitle = live ? L("工作区变更","Changes") : L("定稿变更","Frozen changes");
+  const statButton = (mode,n) => {
+    const label = n === null ? (counts.unavailable ? L("定稿对比不可用","Comparison unavailable") : L("尚无定稿","No freeze")) : scopeLabel(mode) + " " + n;
+    return `<button type="button" data-review-scope="${mode}" title="${esc(scopeHint(mode,counts))}" ${n===null?"disabled":""}>${esc(label)}</button>`;
+  };
+  const summary = live ?
+    `<span>${icon("git",14)} ${esc(L("累计 "+ahead+" 个提交","Cumulative · "+ahead+(ahead===1?" commit":" commits")))}</span>
+     ${statButton("changed",counts.changed)}${statButton("uncommitted",counts.uncommitted)}${statButton("since_delivery",counts.since_delivery)}` :
+    `<span>${icon("lock",14)} ${esc(repoDeliveredSummaryText(ahead,changed.length))}</span>`;
+  const stats = hasGit ? '<div class="review-stats">' + summary + '</div>' : "";
+  const sourceTitle = live ? L("累计改动","Cumulative changes") : L("定稿变更","Frozen changes");
   const label = hasGit && (!files.length || changed.length) ? sourceTitle : L("文件与产物","Files & artifacts");
   const lines = [];
   let lastRepo = null;
@@ -270,6 +276,11 @@ function reviewClick(target) {
   if (!loadedWorkspace(state.selectedWsId) || state.activeTab !== "task" || state.modal) return false;
   const row = target.closest("[data-review-row]"), peer = target.closest("[data-peer]"),
     tab = target.closest("[data-review-tab]"), r = reviewState();
+  const scope = target.closest("[data-review-scope]");
+  if (scope) {
+    switchToTab("code", {codeSourceKind:"live",filterMode:scope.dataset.reviewScope});
+    return true;
+  }
   if (row) {
     const item = reviewRows(r)[Number(row.dataset.reviewRow)];
     if (!item) return true;

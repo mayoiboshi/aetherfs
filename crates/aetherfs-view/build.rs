@@ -15,6 +15,7 @@ fn main() {
         "create.js",
         "workspace-state.js",
         "apply.js",
+        "repo-status.js",
         "review.js",
         "split-view.js",
         "browsers.js",

@@ -403,3 +403,71 @@ fn stage2_dehydrated_rejection_target_state_change_and_directory_compensation() 
     assert_eq!(fs::read_to_string(target_ok.join("a.txt")).unwrap(), "frozen A\n");
     assert_eq!(fs::read_to_string(target_ok.join("b.txt")).unwrap(), "frozen B\n");
 }
+
+#[test]
+fn code_comparison_tracks_each_repo_and_only_includes_frozen_paths() {
+    use CodeComparison::*;
+    let (tmp, _, m) = setup();
+    let (_, ws, _, _, _) = create_three_repo_workspace(tmp.path(), &m);
+    let id = &ws.workspace.ws_id;
+    let work = &ws.paths.work;
+    m.delivery_create(DeliveryCreateRequest {
+        ws_id: id.clone(),
+        title: "ABC".into(),
+        summary: None,
+        commit_message: None,
+        evidence: vec![],
+        branch: None,
+    })
+    .unwrap();
+    let list = |scope| m.code_view_tree_compared(id, true, scope).unwrap();
+    assert!(list(SinceDelivery).entries.is_empty());
+    assert_eq!(list(Uncommitted).changed_files, 2);
+    assert_eq!(list(Cumulative).changed_files, 4);
+    assert!(
+        !list(Cumulative)
+            .repos
+            .iter()
+            .find(|r| r.rel_path == "repo-a")
+            .unwrap()
+            .dirty
+    );
+    fs::write(work.join("repo-a/code.txt"), "next commit\n").unwrap();
+    git(&work.join("repo-a"), &["commit", "-am", "next"]);
+    fs::remove_file(work.join("repo-b/new_b.txt")).unwrap();
+    fs::write(work.join("repo-c/新 文档"), "new\n").unwrap();
+    let tree = list(SinceDelivery);
+    assert_eq!(tree.changed_files, 3);
+    assert!(tree.repos.iter().all(|r| r.changed_count == 1));
+    assert_eq!(
+        tree.entries
+            .iter()
+            .find(|r| r.path == "repo-b/new_b.txt")
+            .unwrap()
+            .change_status
+            .as_deref(),
+        Some("D")
+    );
+    assert_eq!(
+        m.code_view_file_compared(id, "repo-b/new_b.txt", SinceDelivery)
+            .unwrap()
+            .removed_lines,
+        1
+    );
+    let f = m
+        .code_view_file_compared(id, "repo-a/code.txt", SinceDelivery)
+        .unwrap();
+    assert!(
+        f.diff_hunks.unwrap()[0]
+            .lines
+            .iter()
+            .any(|l| l.contains("committed v2"))
+    );
+    assert!(
+        m.code_view_file_compared(id, "repo-a/code.txt", Uncommitted)
+            .unwrap()
+            .change_status
+            .is_none()
+    );
+    assert_eq!(list(Uncommitted).changed_files, 2);
+}

@@ -454,3 +454,53 @@ html[lang=en] #sidebarCreateActions .sidebar-create-btn {font-size:11.5px;gap:3p
 @media(max-width:790px) {
   .seg-toggle.launch-agent-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+
+/* The list can be only 320px wide even on a full-size desktop window. */
+.tl-list {container:timeline / inline-size;min-width:0}
+.timeline-split > *,.timeline-split .card-title,.tl-info,.tl-header-actions {min-width:0;overflow-wrap:anywhere}
+.tl-header-actions,.tl-actions,.tl-row {display:flex;align-items:center;flex-wrap:wrap;max-width:100%;gap:12px}
+.tl-header-actions {gap:5px 12px}
+.tl-row {padding:10px;border-bottom:1px solid var(--border);justify-content:space-between}
+.tl-info {flex:1 1 240px}
+.tl-actions {min-width:0;gap:6px}
+.tl-actions .btn,.tl-header-actions .link-btn {white-space:normal;height:auto;min-height:30px;max-width:100%;overflow-wrap:anywhere}
+.tl-short {display:none}
+@container timeline (max-width: 410px) {
+  .tl-row {align-items:flex-start;flex-direction:column;gap:9px}
+  .tl-info {flex:auto;width:100%}
+  .tl-full {display:none}
+  .tl-short {display:inline}
+  .tl-actions .btn {padding-inline:8px}
+}
+
+/* Keep history quiet. Only actionable changes need emphasis. */
+.repo-status {display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:178px}
+.repo-signal,.repo-breakdown {display:flex;align-items:center;flex-wrap:wrap;gap:4px 7px;font-variant-numeric:tabular-nums}
+.repo-signal {color:var(--text);font-weight:570;font-size:12.5px}
+.repo-signal.merged {color:var(--green)}
+.repo-signal.pending {color:var(--amber)}
+.repo-signal small,.repo-breakdown {font-size:11.5px;font-weight:400;color:var(--muted)}
+.repo-breakdown {column-gap:12px}
+.repo-breakdown span {white-space:nowrap}
+.repo-status-table td:nth-child(-n+2) {overflow-wrap:anywhere;max-width:245px}
+.review-stats button {font:inherit;color:inherit;padding:0;background:transparent;border:none;line-height:1.6}
+.review-stats button:enabled:hover {color:var(--accent-text);text-decoration:underline;cursor:pointer}
+.review-stats button:disabled {opacity:.84}
+.file-browser .code-toolbar.live-code-tools {display:flex;flex-flow:column nowrap!important;align-items:stretch!important;gap:10px}
+.code-source-group,.code-filter-group {display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0}
+.code-source-group label {white-space:nowrap}
+.code-source-group [data-action=materialize-code] {margin-inline-start:auto;max-width:100%;height:auto;white-space:normal}
+.live-code-tools .scope-note {font-size:11.5px;color:var(--muted);overflow-wrap:anywhere}
+.live-code-tools .code-basis {margin-inline:auto 4px}
+.live-code-tools .code-scopes {display:flex;flex-wrap:wrap;max-width:100%}
+.live-code-tools .code-scopes button {font-size:12px;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:4px 10px;min-height:26px}
+.live-code-tools .code-scopes button span {font-variant-numeric:tabular-nums;color:var(--muted);font-size:11.5px}
+.live-code-tools .code-scopes button:disabled {color:var(--muted);opacity:.72;cursor:default;background:transparent}
+.live-code-tools .code-filter-group .search-box {margin-left:auto;max-width:100%;min-width:0}
+.code-empty {display:flex;flex-direction:column;align-items:center;gap:12px;padding:64px 12px}
+@media(max-width:900px) {
+  .file-browser .live-code-tools .code-scopes {width:100%!important;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .live-code-tools .code-scopes button {white-space:normal;min-width:0;padding:4px 5px}
+  .live-code-tools .code-basis {margin-inline-start:0}
+  .file-browser .live-code-tools .code-filter-group .search-box {flex:1}
+}

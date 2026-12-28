@@ -5,6 +5,7 @@ mod assets;
 pub use aetherfs_cas::ProjectAsset;
 mod accounting;
 mod capture;
+mod code_compare;
 mod code_view;
 mod diff;
 mod delivery;
@@ -33,6 +34,7 @@ mod types;
 
 pub use aetherfs_sandbox::{AgentProfile, SandboxConfig};
 pub use accounting::{GlobalSpaceAccounting, WorkspaceSpaceAccounting};
+pub use code_compare::CodeComparison;
 pub use code_view::{
     git_change_status_map, CodeViewEntry, CodeViewFile, CodeViewRepoSummary, CodeViewTree, MaterializedCodeView,
 };

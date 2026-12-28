@@ -85,9 +85,9 @@ function renderHistoryTab() {
   const health = d.health || {};
   const diffVisible = state.histDiffOpen || !!state.diffReport || !!state.diffError || state.diffLoading;
 
-  let listHtml = '<div class="card card-pad">' +
+  let listHtml = '<div class="card card-pad tl-list">' +
     '<div class="card-head"><h2 class="card-title">' + icon("clock", 15) + " " + esc(t("timelineTitle")) + ' <span class="count-pill">' + snaps.length + "</span></h2>" +
-      '<div style="display:flex;align-items:center;gap:12px"><span class="muted" style="font-size:12px">' + esc(L("查看任意存档的变化", "Inspect changes")) + '</span><button type="button" class="link-btn" data-action="open-history-diff-picker">' + esc(L("选择存档对比", "Compare Checkpoints")) + "</button></div></div>" +
+      '<div class="tl-header-actions"><span class="muted" style="font-size:12px">' + esc(L("查看任意存档的变化", "Inspect changes")) + '</span><button type="button" class="link-btn" data-action="open-history-diff-picker">' + esc(L("选择存档对比", "Compare Checkpoints")) + "</button></div></div>" +
     '<p class="muted" style="margin:0 0 10px;font-size:12px;line-height:1.6">' + esc(L("目录与代码存档点（共 " + snaps.length + " 个）：保存整个工作区的目录与代码状态；下方「文档发布历史」仅记录已交付文档的发布版本。", "Directory & code checkpoints (" + snaps.length + "): capture the whole workspace files and Git state. Document versions below only track published deliverable documents.")) + "</p>" +
     '<p class="muted" style="margin:0 0 10px;font-size:12px">' + esc(L("存档点适合随时回看；需要不可修改的交付锁定版本请点击右上角「保存定稿」。", "Checkpoints are for revisiting anytime; click Save Snapshot (top right) for an immutable delivery version.")) + "</p>" +
     (state.lastMaterialized
@@ -104,8 +104,8 @@ function renderHistoryTab() {
       const busy = state.materializingSnap === s.snap_id;
       const effFrom = state.diffFrom || state.activeDiffFrom || (state.diffReport && state.diffReport.from);
       const isCompared = !!(state.histDiffOpen && effFrom && effFrom === s.snap_id);
-      return '<div class="tl-row' + (isCompared ? " active-diff" : "") + '"' + (isCompared ? ' aria-current="true"' : "") + ' style="padding:10px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">' +
-        '<div style="min-width:0;flex:1">' +
+      return '<div class="tl-row' + (isCompared ? " active-diff" : "") + '"' + (isCompared ? ' aria-current="true"' : "") + '>' +
+        '<div class="tl-info">' +
           '<div style="display:flex;align-items:center;gap:6px;margin-bottom:3px;flex-wrap:wrap">' +
             '<span style="font-weight:600;font-size:13.5px">' + esc(friendlySnapMessage(s.message)) + "</span>" +
             (isLegacy ? '<span class="pill pill-amber" title="' + esc(t("legacySnapshotWarn")) + '">' + esc(t("legacySnapshot")) + "</span>" : "") +
@@ -117,9 +117,9 @@ function renderHistoryTab() {
             '<span class="num">' + esc(fmtDate(s.created_at)) + "</span><span>·</span><span>" + esc(L(s.file_count + " 个文件", s.file_count + " files")) + "</span>" +
           "</div>" +
         "</div>" +
-        '<div style="display:flex;gap:6px;flex-shrink:0">' +
-          '<button class="btn btn-sm" data-diff-snap="' + esc(s.snap_id) + '">' + icon("diff", 12) + "<span>" + esc(t("compareFromHere")) + "</span></button>" +
-          '<button class="btn btn-sm btn-ghost" data-mat-snap="' + esc(s.snap_id) + '" ' + (busy ? "disabled" : "") + ' title="' + esc(t("browseReadonly")) + '">' + icon("eye", 13) + "<span>" + esc(busy ? t("browsing") : t("browseReadonly")) + "</span></button>" +
+        '<div class="tl-actions">' +
+          '<button class="btn btn-sm" data-diff-snap="' + esc(s.snap_id) + '" title="' + esc(t("compareFromHere")) + '">' + icon("diff", 12) + '<span class="tl-full">' + esc(t("compareFromHere")) + '</span><span class="tl-short">' + esc(L("对比当前", "Compare")) + "</span></button>"  +
+          '<button class="btn btn-sm btn-ghost" data-mat-snap="' + esc(s.snap_id) + '" ' + (busy ? "disabled" : "") + ' title="' + esc(t("browseReadonly")) + '">' + icon("eye", 13) + '<span class="tl-full">' + esc(busy ? t("browsing") : t("browseReadonly")) + '</span><span class="tl-short">' + esc(busy ? t("browsing") : L("打开只读副本", "Read-only copy")) + "</span></button>"  +
         "</div>" +
       "</div>";
     }).join("");

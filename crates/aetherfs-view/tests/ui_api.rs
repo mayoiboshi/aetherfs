@@ -3437,3 +3437,97 @@ async fn asset_display_name_edit_is_scoped_and_rejects_stale_requests() {
     let restored = bearer_post(srv.addr, &endpoint, &srv.token, &json!({"reset":true})).await;
     assert_eq!(restored.json()["asset"]["display_name"], "input.txt");
 }
+
+#[tokio::test]
+async fn repo_status_separates_frozen_uncommitted_and_cumulative_changes() {
+    use aetherfs_workspace::{DeliveryApplyDryRunRequest, DeliveryCreateRequest};
+    let (_guard, fx) = setup_fixture().await;
+    let m = WorkspaceManager::open(fx.home.clone()).unwrap();
+    let id = &fx.ws_id;
+    let root = m.workspace_paths(id).unwrap().work;
+    let srv = start_server(fx.home.clone(), None).await;
+    let url = format!("/api/workspaces/{id}");
+    let status = || async {
+        let detail = bearer_get(srv.addr, &url, &srv.token).await.json();
+        detail["repo_changes"][0].clone()
+    };
+    let before = status().await;
+    assert!(before["since_delivery_files"].is_null());
+    assert_eq!(before["uncommitted_files"], 2);
+    let d = m
+        .delivery_create(DeliveryCreateRequest {
+            ws_id: id.clone(),
+            title: "Freeze dirty".into(),
+            summary: None,
+            commit_message: None,
+            evidence: vec![],
+            branch: None,
+        })
+        .unwrap();
+    let did = &d.delivery.delivery_id;
+    let preview = m
+        .apply_delivery_dry_run(DeliveryApplyDryRunRequest {
+            delivery_id: did.clone(),
+            branch: Some("review/dirty".into()),
+            target_dir: None,
+        })
+        .unwrap();
+    let row = status().await;
+    assert!(row["main_status"].is_null());
+    assert_eq!(row["since_delivery_files"], 0);
+    assert_eq!(row["delivery_id"], *did);
+    assert_eq!(row["changed_files"], 2);
+    assert_eq!(row["uncommitted_files"], 2);
+    m.apply_delivery_confirm(did, preview.plan_id.as_deref().unwrap())
+        .unwrap();
+    assert_eq!(status().await["main_status"], "not_merged");
+    git_out(&fx.origin_path, &["merge", "--ff-only", "review/dirty"]);
+    git_out(&fx.origin_path, &["branch", "-d", "review/dirty"]);
+    assert_eq!(status().await["main_status"], "merged");
+    // The current Git index remains dirty, even though both changes were delivered.
+    fs::write(root.join("hello.txt"), "later\n").unwrap();
+    let row = status().await;
+    assert_eq!(row["since_delivery_files"], 1);
+    assert_eq!(row["main_status"], "merged");
+    for (scope, count, old_line) in [
+        ("cumulative", 2, "-line2"),
+        ("uncommitted", 2, "-line2"),
+        ("since_delivery", 1, "-line2 modified in workspace"),
+    ] {
+        let tree = bearer_get(
+            srv.addr,
+            &format!("{url}/code-view/tree?changed_only=1&compare={scope}"),
+            &srv.token,
+        )
+        .await
+        .json();
+        assert_eq!(tree["changed_files"], count);
+        let file = bearer_get(
+            srv.addr,
+            &format!("{url}/code-view/file?path=hello.txt&compare={scope}"),
+            &srv.token,
+        )
+        .await
+        .json();
+        assert!(
+            file["diff_hunks"][0]["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l == old_line)
+        );
+    }
+    let bad = bearer_get(
+        srv.addr,
+        &format!("{url}/code-view/tree?compare=bogus"),
+        &srv.token,
+    )
+    .await;
+    assert_eq!(bad.status, 400);
+    // Missing frozen data cannot masquerade as a clean or merged worktree.
+    fs::remove_file(&d.repos[0].candidate_bundle_path).unwrap();
+    let missing = status().await;
+    assert_eq!(missing["comparison_unavailable"], true);
+    assert!(missing["since_delivery_files"].is_null());
+    srv.stop().await;
+}

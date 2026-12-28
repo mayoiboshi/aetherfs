@@ -304,3 +304,105 @@ fn unchanged_shared_mounts_need_no_asset_scan_and_reference_changes_count() {
         d.delivery.delivery_id
     );
 }
+
+#[test]
+fn code_comparison_keeps_dirty_freeze_out_of_live_git() {
+    use CodeComparison::*;
+    let (tmp, _, m) = setup();
+    let repo = tmp.path().join("original");
+    init_git_repo(&repo);
+    let ws = m
+        .spawn(SpawnRequest {
+            source: SpawnSource::Git {
+                repo_path: repo,
+                rev: None,
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    let id = &ws.workspace.ws_id;
+    let p = &ws.paths.work;
+    let list = |scope| m.code_view_tree_compared(id, true, scope).unwrap().entries;
+    let file = |path, scope| m.code_view_file_compared(id, path, scope).unwrap();
+    fs::write(p.join("tracked.txt"), "frozen\n").unwrap();
+    fs::write(p.join("新增 file.txt"), "added at freeze\n").unwrap();
+    fs::remove_file(p.join("README.md")).unwrap();
+    assert!(list(SinceDelivery).is_empty());
+    let frozen = finalize(&m, id, "first").unwrap();
+    let before = git(p, &["status", "--porcelain=v1"]);
+    let candidate = &frozen.repos[0].candidate_commit;
+    assert_ne!(candidate, &git(p, &["rev-parse", "HEAD"]));
+    assert_eq!(list(Uncommitted).len(), 3);
+    assert_eq!(list(Cumulative).len(), 3);
+    assert!(list(SinceDelivery).is_empty());
+    assert!(file("新增 file.txt", SinceDelivery).change_status.is_none());
+    fs::write(p.join("新增 file.txt"), "changed after\n").unwrap();
+    fs::write(p.join("README.md"), "# Test Repo\n").unwrap();
+    let changes = list(SinceDelivery);
+    assert_eq!(changes.len(), 2);
+    assert!(
+        changes
+            .iter()
+            .any(|r| r.path == "README.md" && r.change_status.as_deref() == Some("A"))
+    );
+    let f = file("新增 file.txt", SinceDelivery);
+    assert_eq!(f.change_status.as_deref(), Some("M"));
+    assert_eq!((f.added_lines, f.removed_lines), (1, 1));
+    assert!(
+        f.diff_hunks.unwrap()[0]
+            .lines
+            .iter()
+            .any(|s| s.contains("added at freeze"))
+    );
+    fs::write(p.join("新增 file.txt"), "added at freeze\n").unwrap();
+    fs::remove_file(p.join("README.md")).unwrap();
+    assert_eq!(git(p, &["status", "--porcelain=v1"]), before);
+    assert!(!crate::git_util::git_success(
+        p,
+        &["cat-file", "-e", candidate]
+    ));
+    fs::remove_file(p.join("新增 file.txt")).unwrap();
+    assert_eq!(list(SinceDelivery)[0].change_status.as_deref(), Some("D"));
+    assert_eq!(file("新增 file.txt", SinceDelivery).removed_lines, 1);
+}
+
+#[test]
+fn code_comparison_uses_last_active_delivery_even_after_revert_or_checkpoint() {
+    use CodeComparison::*;
+    let (tmp, _, m) = setup();
+    let repo = tmp.path().join("original");
+    init_git_repo(&repo);
+    let ws = m
+        .spawn(SpawnRequest {
+            source: SpawnSource::Git {
+                repo_path: repo,
+                rev: None,
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    let id = &ws.workspace.ws_id;
+    let p = &ws.paths.work;
+    let n = |scope| {
+        m.code_view_tree_compared(id, true, scope)
+            .unwrap()
+            .changed_files
+    };
+    fs::write(p.join("tracked.txt"), "version one\n").unwrap();
+    git(p, &["commit", "-am", "one"]);
+    let first = finalize(&m, id, "first").unwrap();
+    assert_eq!((n(Cumulative), n(Uncommitted), n(SinceDelivery)), (1, 0, 0));
+    fs::write(p.join("tracked.txt"), "line1\nline2\nline3\n").unwrap();
+    assert_eq!((n(Cumulative), n(Uncommitted), n(SinceDelivery)), (0, 1, 1));
+    git(p, &["commit", "-am", "revert"]);
+    m.checkpoint(id, Some("later checkpoint".into())).unwrap();
+    assert_eq!((n(Cumulative), n(Uncommitted), n(SinceDelivery)), (0, 0, 1));
+    let second = finalize(&m, id, "second").unwrap();
+    assert_eq!(n(SinceDelivery), 0);
+    m.delivery_revoke(&second.delivery.delivery_id, None)
+        .unwrap();
+    assert_eq!(n(SinceDelivery), 1);
+    m.delivery_revoke(&first.delivery.delivery_id, None)
+        .unwrap();
+    assert!(m.latest_code_delivery(id).unwrap().is_none());
+}

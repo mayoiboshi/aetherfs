@@ -94,11 +94,15 @@ pub struct ArtifactQuery {
 #[derive(Debug, Deserialize)]
 pub struct CodeTreeQuery {
     #[serde(default)]
+    pub compare: aetherfs_workspace::CodeComparison,
+    #[serde(default)]
     pub changed_only: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct CodeFileQuery {
+    #[serde(default)]
+    pub compare: aetherfs_workspace::CodeComparison,
     pub path: String,
 }
 
@@ -1084,7 +1088,7 @@ pub(crate) async fn workspace_detail(
             .list_deliverable_files(&id)
             .map_err(workspace_error_response)?;
         let outputs_files = build_deliverable_infos(&deliverables, &detail);
-        let repo_changes = build_repo_changes(&detail);
+        let repo_changes = build_repo_changes(&mgr, &detail);
 
         let work_dir = &detail.paths.work;
         let status_md = read_capped_text(&work_dir.join("STATUS.md"), 256 * 1024);
@@ -1111,7 +1115,7 @@ pub(crate) async fn workspace_detail(
     .map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
 }
 
-fn build_repo_changes(detail: &WorkspaceDetail) -> Vec<Value> {
+fn build_repo_changes(mgr: &WorkspaceManager, detail: &WorkspaceDetail) -> Vec<Value> {
     if detail.workspace.state != "active" || !detail.paths.work.is_dir() {
         return Vec::new();
     }
@@ -1124,6 +1128,18 @@ fn build_repo_changes(detail: &WorkspaceDetail) -> Vec<Value> {
     }
     if repos.is_empty() && detail.paths.work.join(".git").is_dir() {
         repos.insert(".", None);
+    }
+    let latest = mgr.latest_code_delivery(&detail.workspace.ws_id);
+    let delivery = latest.as_ref().ok().and_then(|d| d.as_ref());
+    // Only completed Git plans prove the destination. A preview, an export
+    // or a matching branch name is not evidence of a merge.
+    let mut destinations = std::collections::HashMap::new();
+    if let Some(d) = delivery {
+        for plan in d.plans.iter().rev().filter(|p| matches!(p.status.as_str(), "applied" | "completed")) {
+            for dest in d.git_destinations(plan) {
+                destinations.entry(dest.rel_path.clone()).or_insert(dest);
+            }
+        }
     }
     repos.into_iter().map(|(rel_path, binding)| {
             let base_commit = binding.map(|b| &b.base_commit)
@@ -1168,6 +1184,19 @@ fn build_repo_changes(detail: &WorkspaceDetail) -> Vec<Value> {
                 }
             }
             let changed_files = changes.len();
+            let frozen = delivery.and_then(|d| d.repos.iter().find(|r| r.rel_path == rel_path));
+            let (since_delivery_files, comparison_unavailable) = match (delivery, frozen) {
+                // A clean checkout at the exact frozen commit needs no second Git diff.
+                (_, Some(r)) if is_git && dirty_count == 0 && head_commit.as_ref() == Some(&r.candidate_commit) => (Some(0), false),
+                (Some(d), Some(_)) if is_git => match mgr.count_changes_since_delivery(&dir, rel_path, d) {
+                    Ok(Some(count)) => (Some(count), false),
+                    _ => (None, true),
+                },
+                _ => (None, latest.is_err() || frozen.is_some()),
+            };
+            let main_status = destinations.get(rel_path)
+                .filter(|dest| dest.origin_path == origin_path)
+                .map(|dest| dest.main_status);
             json!({
                 "rel_path": rel_path,
                 "origin_path": origin_path,
@@ -1178,6 +1207,11 @@ fn build_repo_changes(detail: &WorkspaceDetail) -> Vec<Value> {
                 "commits_ahead": commits_ahead,
                 "changed_files": changed_files,
                 "uncommitted_files": dirty_count,
+                "since_delivery_files": since_delivery_files,
+                "delivery_id": frozen.map(|r| &r.delivery_id),
+                "delivery_commit": frozen.map(|r| &r.candidate_commit),
+                "main_status": main_status,
+                "comparison_unavailable": comparison_unavailable,
                 "changes": changes,
                 "inherited_local": repos_inherited_local(detail, rel_path),
                 "is_git": is_git,
@@ -1528,7 +1562,7 @@ pub(crate) async fn code_view_tree(
     let changed_only = matches!(query.changed_only.as_deref(), Some("1") | Some("true"));
     tokio::task::spawn_blocking(move || {
         let mgr = WorkspaceManager::open(home).map_err(|e| workspace_error_response(WorkspaceError::from(e)))?;
-        mgr.code_view_tree(&id, changed_only)
+        mgr.code_view_tree_compared(&id, changed_only, query.compare)
             .map(Json)
             .map_err(workspace_error_response)
     })
@@ -1543,7 +1577,7 @@ pub(crate) async fn code_view_file(
 ) -> Result<Json<aetherfs_workspace::CodeViewFile>, Response> {
     tokio::task::spawn_blocking(move || {
         let mgr = WorkspaceManager::open(home).map_err(|e| workspace_error_response(WorkspaceError::from(e)))?;
-        mgr.code_view_file(&id, &query.path)
+        mgr.code_view_file_compared(&id, &query.path, query.compare)
             .map(Json)
             .map_err(workspace_error_response)
     })

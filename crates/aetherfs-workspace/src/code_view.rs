@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::WorkspaceError;
-use crate::WorkspaceManager;
+use crate::code_compare::Comparison;
+use crate::{CodeComparison, WorkspaceManager};
 use crate::diff::compute_text_hunks;
 use crate::git_util::{now_rfc3339, random_hex, run_git, safe_join_rel};
 use crate::types::DiffHunk;
@@ -267,6 +268,16 @@ impl WorkspaceManager {
         ws_id: &str,
         changed_only: bool,
     ) -> Result<CodeViewTree, WorkspaceError> {
+        self.code_view_tree_compared(ws_id, changed_only, CodeComparison::Cumulative)
+    }
+
+    pub fn code_view_tree_compared(
+        &self,
+        ws_id: &str,
+        changed_only: bool,
+        comparison: CodeComparison,
+    ) -> Result<CodeViewTree, WorkspaceError> {
+        let delivery = self.comparison_delivery(ws_id, comparison)?;
         let _work = self.ensure_work_dir_present(ws_id)?;
         let ws = self.get_workspace(ws_id)?;
         let paths = self.workspace_paths(ws_id)?;
@@ -299,7 +310,9 @@ impl WorkspaceManager {
                 .map(|r| r.base_commit.as_str())
                 .filter(|s| !s.is_empty())
                 .or(ws.base_commit.as_deref());
-            let status_map = git_change_status_map(&work, base_commit);
+            let status_map = Comparison::load(
+                self, &work, ".", base_commit, comparison, delivery.as_ref(),
+            )?.changes;
             let files = list_git_tracked_and_untracked(&work);
             let branch = run_git(&work, &["rev-parse", "--abbrev-ref", "HEAD"])
                 .ok()
@@ -312,9 +325,9 @@ impl WorkspaceManager {
             let mut changed_count = 0usize;
             let mut non_deleted_count = 0usize;
 
-            let mut all_paths: Vec<String> = files.clone();
+            let mut all_paths = files;
             for (p, st) in &status_map {
-                if *st == 'D' && !all_paths.contains(p) {
+                if *st == 'D' {
                     all_paths.push(p.clone());
                 }
             }
@@ -352,7 +365,7 @@ impl WorkspaceManager {
                 rel_path: ".".to_string(),
                 branch,
                 head_short,
-                dirty: !status_map.is_empty(),
+                dirty: !git_change_status_map(&work, None).is_empty(),
                 file_count: non_deleted_count,
                 changed_count,
             });
@@ -369,11 +382,13 @@ impl WorkspaceManager {
                     .strip_prefix("repos/")
                     .unwrap_or(&r.rel_path)
                     .to_string();
-                let status_map = git_change_status_map(&repo_abs, bound_base);
+                let status_map = Comparison::load(
+                    self, &repo_abs, &r.rel_path, bound_base, comparison, delivery.as_ref(),
+                )?.changes;
                 let files = list_git_tracked_and_untracked(&repo_abs);
                 let mut all_paths: Vec<String> = files;
                 for (p, st) in &status_map {
-                    if *st == 'D' && !all_paths.contains(p) {
+                    if *st == 'D' {
                         all_paths.push(p.clone());
                     }
                 }
@@ -416,7 +431,7 @@ impl WorkspaceManager {
                     rel_path: r.rel_path.clone(),
                     branch: r.branch.clone(),
                     head_short: r.head_short.clone(),
-                    dirty: r.dirty || changed_count > 0,
+                    dirty: r.dirty,
                     file_count: non_deleted_count,
                     changed_count,
                 });
@@ -510,6 +525,15 @@ impl WorkspaceManager {
         &self,
         ws_id: &str,
         view_path: &str,
+    ) -> Result<CodeViewFile, WorkspaceError> {
+        self.code_view_file_compared(ws_id, view_path, CodeComparison::Cumulative)
+    }
+
+    pub fn code_view_file_compared(
+        &self,
+        ws_id: &str,
+        view_path: &str,
+        comparison: CodeComparison,
     ) -> Result<CodeViewFile, WorkspaceError> {
         self.ensure_work_dir_present(ws_id)?;
         let paths = self.workspace_paths(ws_id)?;
@@ -638,15 +662,9 @@ impl WorkspaceManager {
             .map(|t| if t.is_empty() { 0 } else { t.lines().count() })
             .unwrap_or(0);
 
-        // Locate owning Git repo (longest matching work_rel prefix relative to work/).
-        let ws = self.get_workspace(ws_id)?;
-        let origin_ref = if ws.origin_path.is_empty() {
-            None
-        } else {
-            Some(Path::new(&ws.origin_path))
-        };
-        let bound = self.store.db().list_workspace_repos(ws_id)?;
-        let mut discovered = code_repo_mappings(&work, &ws, &bound, origin_ref);
+        // Use the same repository bindings and comparison point as the tree.
+        let delivery = self.comparison_delivery(ws_id, comparison)?;
+        let mut discovered = repo_candidates;
         discovered.sort_by_key(|m| std::cmp::Reverse(m.work_rel.len()));
 
         let mut repo_rel_out: Option<String> = Some(rel_to_work.clone());
@@ -674,31 +692,28 @@ impl WorkspaceManager {
             repo_rel_out = Some(rel_to_work.clone());
 
             let base_commit = mapping.base_commit.as_deref().filter(|b| !b.is_empty());
-            let status_map = git_change_status_map(&repo_abs, base_commit);
-            change_status = status_map.get(&rel_in_repo).map(|c| c.to_string());
-            if !file_exists && change_status.is_none() {
+            let compared = Comparison::load(
+                self, &repo_abs, repo_rel_dir, base_commit, comparison, delivery.as_ref(),
+            )?;
+            if !compared.has_base() {
+                break;
+            }
+            change_status = compared.changes.get(&rel_in_repo).map(|c| c.to_string());
+            if !file_exists && change_status.is_none() && comparison == CodeComparison::Cumulative {
                 change_status = Some("D".to_string());
             }
 
-            if !is_binary {
-                let spec = match base_commit {
-                    Some(b) => format!("{b}:{rel_in_repo}"),
-                    None => format!("HEAD:{rel_in_repo}"),
-                };
-                let baseline_bytes = git_raw_stdout(&repo_abs, &["show", &spec]);
+            if !is_binary && change_status.is_some() {
+                let baseline_bytes = compared.before(&repo_abs, &rel_in_repo);
                 let old_str = baseline_bytes
                     .as_deref()
                     .and_then(|b| std::str::from_utf8(b).ok())
                     .unwrap_or("");
                 let new_str = std::str::from_utf8(&raw_live).unwrap_or("");
-                if change_status.is_some() || old_str != new_str {
-                    let (hunks, added, removed) = compute_text_hunks(old_str, new_str);
-                    diff_hunks = Some(hunks);
-                    added_lines = added;
-                    removed_lines = removed;
-                } else {
-                    diff_hunks = Some(Vec::new());
-                }
+                let (hunks, added, removed) = compute_text_hunks(old_str, new_str);
+                diff_hunks = Some(hunks);
+                added_lines = added;
+                removed_lines = removed;
             } else {
                 diff_hunks = Some(Vec::new());
             }

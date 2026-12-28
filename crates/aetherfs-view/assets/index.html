@@ -207,14 +207,6 @@ function wsPrimaryStatus(w, health) {
   if (h.degraded || h.dir_missing || h.corrupt_metadata || (w && w.state !== "active")) return { key: "error", cls: "pill-red", label: t("stateDegraded"), dot: "dot-amber" };
   return { key: "active", cls: "pill-green", label: t("stateActive"), dot: "dot-green" };
 }
-function repoChangeSummaryText(ahead, changed) {
-  const a = Number(ahead || 0), c = Number(changed || 0);
-  const parts = [];
-  if (a > 0) parts.push(state.lang === "zh-CN" ? (a + " 个新提交") : (a + " new commit" + (a > 1 ? "s" : "")));
-  if (c > 0) parts.push(state.lang === "zh-CN" ? (c + " 个改动文件") : (c + " changed file" + (c > 1 ? "s" : "")));
-  if (!parts.length) return L("未改动", "Unchanged");
-  return parts.join(L(" · ", " · "));
-}
 function repoDeliveredSummaryText(commits, files) {
   const a = Number(commits || 0), c = Number(files || 0);
   if (!a && !c) return L("无代码变更", "No code changes");
@@ -992,23 +984,7 @@ function renderHealthBanners(d) {
   return out.join("");
 }
 
-function repoBaselineRowHtml(r) {
-  const ahead = Number(r.commits_ahead || 0);
-  const changed = Number(r.changed_files || 0);
-  let pill = "";
-  if (ahead > 0 && changed > 0) pill = '<span class="pill pill-amber">' + esc(t("repoStateBoth")) + "</span>";
-  else if (ahead > 0) pill = '<span class="pill pill-green">' + esc(t("repoStateCommitted")) + "</span>";
-  else if (changed > 0) pill = '<span class="pill pill-amber">' + esc(t("repoStateFilesOnly")) + "</span>";
-  else pill = '<span class="pill">' + esc(t("repoStateClean")) + "</span>";
-
-  const nameLabel = r.rel_path === "." ? L("根目录仓库", "Root repo") : String(r.rel_path).split("/").pop();
-  const statsText = repoChangeSummaryText(ahead, changed);
-  return '<div class="repo-line">' +
-    '<div class="repo-line-left">' + pill + '<span class="repo-line-name" title="' + esc(r.rel_path) + '">' + esc(nameLabel) + "</span></div>" +
-    '<div class="repo-line-stats">' + esc(statsText) + "</div>" +
-  "</div>";
-}
-
+/* include:repo-status.js */
 /* include:review.js */
 
 /* include:deliveries.js */
@@ -1365,8 +1341,12 @@ function switchToTab(nextTab, opts) {
       state.codeView.sourceKind = options.codeSourceKind;
       state.codeView.sourceDeliveryId = options.deliveryId || "";
       if (options.filterMode) state.codeView.filterMode = options.filterMode;
+      if (options.filterMode && options.filterMode !== "all") state.codeView.mode = "diff";
     }
     ensureCodeTreeLoaded();
+    recheckVisibleRepos();
+  } else if (nextTab === "space") {
+    recheckVisibleRepos();
   } else if (nextTab === "docs") {
     ensureDocsTreeLoaded();
   } else if (nextTab === "inputs") {
@@ -2896,7 +2876,8 @@ document.addEventListener("click", async ev => {
     const mode = codeFilterBtn.dataset.codeFilter;
     if (state.codeView.filterMode !== mode) {
       state.codeView.filterMode = mode;
-      state.codeView.selectedPath = null;
+      state.codeView.mode = mode === "all" ? "final" : "diff";
+      // Reload the same file against the new base if it belongs to both sets.
       state.codeView.file = null;
       await ensureCodeTreeLoaded(true);
     }

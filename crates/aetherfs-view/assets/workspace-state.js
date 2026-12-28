@@ -30,7 +30,7 @@ async function refreshWorkspaceData() {
     if (state.selectedWsId !== wsId || seq !== workspaceRequest) return false;
     const [detailRes, ctxRes, delivRes] = responses;
     const accepted = acceptWorkspace(wsId, detailRes, ctxRes, delivRes);
-    Object.assign(state, accepted, { workspaceError: null });
+    Object.assign(state, accepted, { workspaceError: null, repoCheckedAt: Date.now() });
   } catch (err) {
     if (state.selectedWsId !== wsId || seq !== workspaceRequest) return false;
     state.detailResp = state.contextResp = null;
@@ -191,3 +191,41 @@ async function pollIdleState() {
     state.polling = false;
   }
 }
+
+// Local Git tools can update main without touching the workspace or /activity.
+// Only re-read the visible workspace when returning to a live repository view.
+let repoRefreshSeq = 0;
+async function recheckVisibleRepos(fromFocus = false) {
+  const tab = state.activeTab, id = state.selectedWsId, before = state.detailResp;
+  const live = () => tab === "space" || (tab === "code" && state.codeView.sourceKind === "live");
+  if (!live() || !loadedWorkspace(id) || !before.repo_changes?.length || state.modal ||
+      document.hidden || !state.authed || state.refreshing ||
+      (!fromFocus && Date.now() - (state.repoCheckedAt || 0) < 1500)) return;
+  const seq = ++repoRefreshSeq, request = workspaceRequest;
+  try {
+    const next = await apiFetch("/api/workspaces/" + encodeURIComponent(id), {keepAuthState:true});
+    if (seq !== repoRefreshSeq || request !== workspaceRequest || state.detailResp !== before ||
+        tab !== state.activeTab || !live() || state.modal || !loadedWorkspace(id) ||
+        next.detail?.workspace?.ws_id !== id || !Array.isArray(next.repo_changes)) return;
+    state.repoCheckedAt = Date.now();
+    const changed = JSON.stringify(before.repo_changes) !== JSON.stringify(next.repo_changes);
+    if (changed) {
+      state.detailResp = next;
+      if (tab === "code" && state.codeView.filterMode === "since_delivery" &&
+          !next.repo_changes.some(r => r.delivery_id)) state.codeView.filterMode = "all";
+      refreshCurrentView();
+    }
+    if (tab === "code" && (changed || fromFocus)) await ensureCodeTreeLoaded(true);
+  } catch (_) {
+    // Retain the last successful response. Explicit refresh reports failures.
+  }
+}
+let repoFocusTimer;
+function onRepoFocus() {
+  clearTimeout(repoFocusTimer);
+  if (!document.hidden && ["space", "code"].includes(state.activeTab)) {
+    repoFocusTimer = setTimeout(() => recheckVisibleRepos(true), 100);
+  }
+}
+window.addEventListener("focus", onRepoFocus);
+document.addEventListener("visibilitychange", onRepoFocus);
