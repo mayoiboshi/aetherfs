@@ -54,7 +54,7 @@
 .ds-merge {white-space:normal;overflow-wrap:anywhere;min-width:0}
 .ds-merge[data-main="not_merged"]:not([data-content="identical"]) {color:var(--amber)}
 .repo-proof {display:flex;flex-wrap:wrap;gap:3px 12px;font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums;line-height:1.6}
-.repo-proof time {white-space:normal}
+.repo-proof time,.repo-proof span {white-space:normal;overflow-wrap:anywhere;min-width:0}
 .ds-repo .repo-proof {margin-top:5px}
 .repo-status-table .repo-proof {white-space:normal}
 .ds-commits {color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums;gap:6px 16px;flex-wrap:wrap;margin-top:4px}

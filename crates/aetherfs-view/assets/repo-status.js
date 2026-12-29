@@ -71,5 +71,5 @@ function renderRepoStatus(r) {
   return '<div class="repo-status" data-repo-status="' + esc(r.rel_path) + '">' +
     '<div class="repo-signal '+style+'">' + symbol + esc(title) + prior + '</div>' +
     '<div class="repo-breakdown">' + bits.map(([label,hint]) => '<span title="'+esc(hint)+'">'+esc(label)+'</span>').join("") + '</div>' +
-    mainEvidence(r,stats.since_delivery!==0 || stats.unavailable || r.main_status==="no_main") + '</div>';
+    mainEvidence(r,stats.since_delivery!==0 || stats.unavailable || r.main_status==="no_main",true) + '</div>';
 }

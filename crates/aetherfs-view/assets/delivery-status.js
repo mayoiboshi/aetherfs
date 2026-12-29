@@ -70,7 +70,19 @@ function mainHelp() {
 function gitFacts(value) {
   return JSON.stringify(value,(key,v)=>key==="checked_at" ? undefined : v);
 }
-function mainEvidence(repo,includeHistory=false) {
+function proofKey(repo) {
+  return JSON.stringify([repo.rel_path,repo.target_branch]);
+}
+function updateEvidenceTimes(rows) {
+  const times = new Map(rows.filter(r=>r.checked_at).map(r=>[proofKey(r),r.checked_at]));
+  for (const mark of document.querySelectorAll(".repo-proof time[data-proof-key]")) {
+    const checked = times.get(mark.dataset.proofKey);
+    if (!checked) continue;
+    mark.dateTime = checked;
+    mark.textContent = L("核验于 ","Checked ")+fmtDate(checked);
+  }
+}
+function mainEvidence(repo,includeHistory=false,showBranch=false) {
   if (!repo?.checked_at) return "";
   const bits=[];
   if (includeHistory) bits.push(mainText(repo.main_status,repo.tree_status));
@@ -79,13 +91,14 @@ function mainEvidence(repo,includeHistory=false) {
       repo.tree_status==="different" ? L("当前内容有差异","Trees differ") :
       L("当前内容未核实","Tree unverified"));
   }
+  if (showBranch && repo.target_branch) bits.push(repo.target_branch);
   bits.push(repo.branch_status==="missing" ? L("审阅分支现已不存在","Review branch no longer exists") :
     repo.branch_status==="moved" ? L("审阅分支已移动","Review branch moved") :
     repo.branch_status==="unchanged" ? L("审阅分支仍在","Review branch present") :
     L("审阅分支未核实","Review branch unverified"));
   return '<div class="repo-proof" data-tree="'+esc(repo.tree_status)+'" data-branch="'+esc(repo.branch_status)+'" title="'+esc(mainHelp())+'">' +
     bits.map(line=>'<span>'+esc(line)+'</span>').join("")+
-    '<time datetime="'+esc(repo.checked_at)+'">'+esc(L("核验于 ","Checked ")+fmtDate(repo.checked_at))+'</time></div>';
+    '<time data-proof-key="'+esc(proofKey(repo))+'" datetime="'+esc(repo.checked_at)+'">'+esc(L("核验于 ","Checked ")+fmtDate(repo.checked_at))+'</time></div>';
 }
 function mainMark(status,tree) {
   return `<span class="ds-merge" data-main="${esc(status||"unknown")}" data-content="${esc(tree||"unknown")}" title="${esc(mainHelp())}">
@@ -161,7 +174,7 @@ function deliveryReceipt(dd,compact=false,planId=null) {
   }
   const plans=dd.plans||[];
   const applied=plans.filter(p=>isDelivered(p.status)&&(!planId||planId===p.plan_id))
-    .sort((a,b)=>String(b.updated_at).localeCompare(String(a.updated_at)));
+    .sort((a,b)=>String(b.updated_at).localeCompare(String(a.updated_at)) || String(b.plan_id).localeCompare(String(a.plan_id)));
   const attempt=planId ? null : plans.find(p=>p.plan_id===prog.latest_attempt?.plan_id);
   const checked=applied.some(p=>p.mode==="git");
   // Keep the latest branch visible even if files were exported later.
@@ -305,6 +318,8 @@ async function checkVisibleDelivery() {
         (JSON.stringify(old.delivery.progress)!==JSON.stringify(dd.delivery.progress) ||
          gitFacts(old.plans.map(p=>p.git_targets))!==gitFacts(dd.plans.map(p=>p.git_targets)))) {
       refreshCurrentView();
+    } else if (dd && visible()===dd && !state.modal) {
+      updateEvidenceTimes(dd.plans.flatMap(p=>p.git_targets || []));
     }
   } catch (_) {
     // Keep the last receipt visible. An explicit recheck reports failures.

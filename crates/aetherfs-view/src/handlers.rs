@@ -1172,7 +1172,9 @@ fn build_repo_changes(mgr: &WorkspaceManager, detail: &WorkspaceDetail) -> Vec<V
     // or a matching branch name is not evidence of a merge.
     let mut destinations = std::collections::HashMap::new();
     if let Some(d) = delivery {
-        for plan in d.plans.iter().rev().filter(|p| matches!(p.status.as_str(), "applied" | "completed")) {
+        let mut applied: Vec<_> = d.plans.iter().filter(|p| p.mode=="git" && matches!(p.status.as_str(), "applied" | "completed")).collect();
+        applied.sort_by(|a,b| b.updated_at.cmp(&a.updated_at).then_with(||b.plan_id.cmp(&a.plan_id)));
+        for plan in applied {
             for dest in d.git_destinations(plan) {
                 destinations.entry(dest.rel_path.clone()).or_insert(dest);
             }

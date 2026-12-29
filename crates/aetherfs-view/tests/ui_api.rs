@@ -3507,9 +3507,17 @@ async fn repo_status_separates_frozen_uncommitted_and_cumulative_changes() {
     assert_eq!(row["delivery_id"], *did);
     assert_eq!(row["changed_files"], 2);
     assert_eq!(row["uncommitted_files"], 2);
-    m.apply_delivery_confirm(did, preview.plan_id.as_deref().unwrap())
-        .unwrap();
-    assert_eq!(status().await["main_status"], "not_merged");
+    // Plans can be confirmed in a different order from their creation.
+    let second = m.apply_delivery_dry_run(DeliveryApplyDryRunRequest{
+        delivery_id:did.clone(),branch:Some("review/second".into()),target_dir:None,
+    }).unwrap();
+    m.apply_delivery_confirm(did,second.plan_id.as_deref().unwrap()).unwrap();
+    m.apply_delivery_confirm(did, preview.plan_id.as_deref().unwrap()).unwrap();
+    git_out(&fx.origin_path,&["branch","-D","review/second"]);
+    let state=status().await;
+    assert_eq!(state["target_branch"], "review/dirty");
+    assert_eq!(state["branch_status"], "unchanged");
+    assert_eq!(state["main_status"], "not_merged");
     git_out(&fx.origin_path, &["merge", "--ff-only", "review/dirty"]);
     git_out(&fx.origin_path, &["branch", "-d", "review/dirty"]);
     assert_eq!(status().await["main_status"], "merged");
