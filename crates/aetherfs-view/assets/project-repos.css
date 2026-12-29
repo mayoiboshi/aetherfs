@@ -38,6 +38,10 @@
 }
 .template-check svg {color:var(--green)}
 .template-check code {font:12px var(--font-mono); color:var(--text); user-select:all}
+/* A translucent sheet alone exposes the text behind it when WebKit skips the blur. */
+.modal-card:has(.template-editor, .template-heading) {
+  background:linear-gradient(145deg,var(--glass),var(--chrome)),var(--surface-subtle);
+}
 .modal-card:has(.template-editor) {width:min(540px,100%)}
 .modal-card:has(.template-repos) .form-grid {min-width:0}
 .modal-card:has(.template-editor, .template-heading) :is(.modal-title,.modal-head>div) {min-width:0;overflow-wrap:anywhere}
