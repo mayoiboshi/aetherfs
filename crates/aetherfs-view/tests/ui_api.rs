@@ -1357,7 +1357,7 @@ async fn test_12_stage2_delivery_and_artifact_endpoints() {
     assert_eq!(target["main_commit"], fx.base_commit);
     assert_eq!(target["target_branch"], branch_name);
     assert_eq!(target["branch_status"], "unchanged");
-    assert_eq!(target["origin_path"], json!(fx.origin_path));
+    assert_eq!(target["origin_path"], json!(fx.origin_path.canonicalize().unwrap()));
     let retry = bearer_post(srv.addr, &format!("{detail_url}/apply/preview"), &srv.token,
         &json!({"branch":"second-review"})).await;
     assert_eq!(retry.json()["confirmable"], true);

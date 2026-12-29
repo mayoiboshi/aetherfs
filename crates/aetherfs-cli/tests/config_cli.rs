@@ -76,11 +76,11 @@ fn link_target(dir: &Path) -> PathBuf {
 fn config_show_set_unset_persists_and_migrates_symlinks() {
     let fx = Fixture::new();
     let ws_id = fx.spawn_dir("cfg-ws");
-    let expected_work = fx.home.join("workspaces").join(&ws_id).join("work");
+    let expected_work = fx.home.canonicalize().unwrap().join("workspaces").join(&ws_id).join("work");
 
     // Default `afs config --json` behaves like `afs config show`.
     let default_show = fx.run_json(&["config", "--json"]);
-    assert_eq!(default_show["home"], serde_json::json!(fx.home));
+    assert_eq!(default_show["home"], serde_json::json!(fx.home.canonicalize().unwrap()));
     assert_eq!(default_show["shortcuts_dir"], serde_json::Value::Null);
     assert_eq!(default_show["effective_shortcuts_dir"], serde_json::Value::Null);
     assert_eq!(default_show["env_override"], serde_json::json!(false));

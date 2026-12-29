@@ -799,7 +799,12 @@ async function checkDeliveryStates({page,url,src,b,delivery,multi,suite,button,h
   await page.waitForSelector('#appView .ds-receipt[data-stage="applied"] .ds-attempt')
   assert.equal(await main().first().getAttribute('data-main'),'merged')
   await commit()
-  assert.ok((await modal.innerText()).includes(target))
+  // Finder-style presentation may abbreviate a home. Verify disk identity separately.
+  const parts=target.split('/')
+  const displayed=parts[1]==='Users' ? ['~', ...parts.slice(3)].join('/') : target
+  assert.ok((await modal.innerText()).includes(displayed))
+  assert.equal(fs.realpathSync(target),target)
+  assert.equal(fs.existsSync(join(src,'records & 发布文件','report.md')),false)
   assert.equal(await modal.locator('[data-main]').count(),0)
   assert.equal(fs.readFileSync(join(target,'report.md'),'utf8'),'Version one')
   await click('close-modal')

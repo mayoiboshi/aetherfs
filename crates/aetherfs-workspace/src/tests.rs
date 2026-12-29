@@ -976,7 +976,7 @@ fn test_9_spawn_from_snapshot_env_skip_and_open_default() {
     unsafe { std::env::set_var("AETHERFS_HOME", &custom_home_dir) };
     let def_mgr = WorkspaceManager::open_default().expect("open_default via AETHERFS_HOME");
     unsafe { std::env::remove_var("AETHERFS_HOME") };
-    assert_eq!(def_mgr.home().root(), custom_home_dir.as_path());
+    assert_eq!(def_mgr.home().root(), custom_home_dir.canonicalize().unwrap());
     assert_eq!(def_mgr.list_workspaces().unwrap().len(), 0);
 
     // Apply on dehydrated workspace refuses with WORKSPACE_DEHYDRATED (exit 3).

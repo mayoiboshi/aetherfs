@@ -68,7 +68,7 @@ fn home_layout_and_apfs_validation() {
     unsafe { std::env::set_var("AETHERFS_HOME", &custom_root) };
     let opened = AetherHome::open_default().expect("open via AETHERFS_HOME");
     unsafe { std::env::remove_var("AETHERFS_HOME") };
-    assert_eq!(opened.root(), custom_root.as_path());
+    assert_eq!(opened.root(), custom_root.canonicalize().unwrap());
     assert!(opened.meta_db_path().parent().unwrap().exists());
 }
 

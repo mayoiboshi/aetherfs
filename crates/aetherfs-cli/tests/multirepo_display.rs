@@ -235,8 +235,12 @@ fn scaffold_layout_and_view_code_materialize_readonly_view() {
     let file_count = view["file_count"].as_u64().unwrap();
     assert!(file_count >= 1, "expected at least one code file, got {view}");
     assert!(view_path.is_dir(), "view path must exist: {}", view_path.display());
+    let actual = view_path.canonicalize().unwrap();
+    let other = home.join("unrelated/views");
+    fs::create_dir_all(&other).unwrap();
+    assert!(!actual.starts_with(other.canonicalize().unwrap()));
     assert!(
-        view_path.starts_with(home.join("views")),
+        actual.starts_with(home.join("views").canonicalize().unwrap()),
         "view path must live under <home>/views: {}",
         view_path.display()
     );
