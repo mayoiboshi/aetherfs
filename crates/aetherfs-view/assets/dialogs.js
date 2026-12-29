@@ -116,7 +116,7 @@ function openCheckpointModal(targetWsId) {
   if (!loadedWorkspace(targetId)) return;
   if (!state.modal) rememberModalTrigger();
   state.modal = { kind: "checkpoint", wsId: targetId, message: "", busy: false, error: null };
-  renderModal();
+  loadStoragePreview(state.modal);
 }
 
 function openCreateDeliveryModal(targetWsId) {
@@ -135,7 +135,7 @@ function openCreateDeliveryModal(targetWsId) {
     error: null,
     hintApplyAfter: false
   };
-  renderModal();
+  loadStoragePreview(state.modal);
 }
 
 function openRevokeDelivery(deliveryId) {
@@ -1203,6 +1203,7 @@ function renderModal() {
 }
 
 function renderModalInner(root, m) {
+  if (m.kind==="retention") {root.innerHTML=renderHistoryStorage(m);return;}
   if (m.kind === "scratch") {
     root.innerHTML = renderScratchModal(m);
     updateScratchSelection(m);
@@ -1276,12 +1277,12 @@ function renderModalInner(root, m) {
 
   if (m.kind === "checkpoint") {
     const cmd = "afs checkpoint --ws " + shellCommandQuote(state.selectedWsId) + (m.message.trim() ? " -m " + shellCommandQuote(m.message) : "");
-    const body = renderInlineError(m.error, t("checkpointModalTitle")) +
+    const body = renderInlineError(m.error, t("checkpointModalTitle")) + storagePreviewSlot(m) +
       '<div class="field" style="margin-bottom:12px"><label for="mck_msg">' + esc(t("fieldCkMessage")) + '</label>' +
         '<input class="input" id="mck_msg" placeholder="' + esc(t("fieldCkMessagePh")) + '" value="' + esc(m.message) + '"></div>' +
       advFold(L("高级：在终端执行（可选）", "Advanced: Run in terminal (optional)"), '<div id="mck_cmdBox">' + terminalBlock(cmd) + "</div>");
     const foot = '<span></span><div style="display:flex;gap:8px"><button class="btn" data-action="close-modal" ' + (m.busy ? "disabled" : "") + ">" + esc(t("cancel")) + "</button>" +
-      '<button class="btn btn-primary" data-action="submit-checkpoint" ' + (m.busy ? "disabled" : "") + ">" + icon("clock", 14) + "<span>" + esc(m.busy ? L("正在创建…", "Creating…") : t("checkpointSubmit")) + "</span></button></div>";
+      '<button class="btn btn-primary" data-action="submit-checkpoint" ' + (m.busy || m.storagePending ? "disabled" : "") + ">" + icon("clock", 14) + "<span>" + esc(m.busy ? L("正在创建…", "Creating…") : t("checkpointSubmit")) + "</span></button></div>";
     root.innerHTML = modalShell(t("checkpointModalTitle") + " · " + m.wsId, t("checkpointModalSub"), body, foot);
     return;
   }
@@ -1323,7 +1324,7 @@ function renderModalInner(root, m) {
       "</div>" + artifactMatrix(state.detailResp.artifact_review, true) + extNote +
     "</div>";
 
-    const body = renderInlineError(m.error, t("deliveryModalTitle")) +
+    const body = renderInlineError(m.error, t("deliveryModalTitle")) + storagePreviewSlot(m) +
       (m.hintApplyAfter ? '<div class="alert alert-blue"><div class="alert-body" style="font-size:12px">' + esc(L("定稿完成后将自动进入「交付到仓库」预览流程。", "After finalizing, the Deliver to Repo flow will open automatically.")) + "</div></div>" : "") +
       includeCard +
       '<div class="field" style="margin-bottom:12px"><label for="md_title">' + esc(L("标题（可选）", "Title (optional)")) + '</label>' +
@@ -1334,7 +1335,7 @@ function renderModalInner(root, m) {
       advFold(L("高级选项", "Advanced Options"), advBody);
     const foot = '<span class="muted" style="font-size:12px">' + esc(L("定稿后内容锁定，不会被后续修改覆盖", "Finalized content is locked and immutable")) + '</span>' +
       '<div style="display:flex;gap:8px"><button class="btn" data-action="close-modal" ' + (m.busy ? "disabled" : "") + ">" + esc(t("cancel")) + "</button>" +
-      '<button class="btn btn-primary" data-action="submit-delivery" ' + (m.busy ? "disabled" : "") + ">" + icon("lock", 14) + "<span>" + esc(m.busy ? L("正在定稿…", "Finalizing…") : t("createDeliverySubmit")) + "</span></button></div>";
+      '<button class="btn btn-primary" data-action="submit-delivery" ' + (m.busy || m.storagePending ? "disabled" : "") + ">" + icon("lock", 14) + "<span>" + esc(m.busy ? L("正在定稿…", "Finalizing…") : t("createDeliverySubmit")) + "</span></button></div>";
     root.innerHTML = modalShell(t("deliveryModalTitle") + " · " + m.wsId, t("deliveryModalSub"), body, foot);
     return;
   }

@@ -130,6 +130,10 @@ pub enum Command {
     /// Restore a dehydrated workspace from its head snapshot.
     Rehydrate(RehydrateArgs),
 
+    /// Review recoverability and manage checkpoint retention on demand.
+    #[command(subcommand)]
+    Storage(crate::storage::StorageCommand),
+
     /// Dry-run or apply garbage collection of unreferenced storage.
     Gc(GcArgs),
 

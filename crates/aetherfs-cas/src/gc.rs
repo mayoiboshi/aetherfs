@@ -253,6 +253,43 @@ impl CasStore {
             return Ok(report);
         }
 
+        self.apply_gc(report, true)
+    }
+
+    /// Recheck live references under the same exclusive maintenance lock as GC.
+    /// Never collect other orphaned objects as a side effect of thinning history.
+    pub fn gc_history_blobs(&self, hashes: &[String]) -> Result<usize, CasError> {
+        if hashes.is_empty() {
+            return Ok(0);
+        }
+        let _guard = self.home.maintenance_guard(true)?;
+        let protected = self.db.referenced_blob_hashes()?;
+        let mut report = GcReport::default();
+        for hash in hashes {
+            crate::validate_hash(hash)?;
+            if !protected.contains(hash) {
+                let path = self.blob_path(hash);
+                if !path.symlink_metadata().is_ok_and(|s| s.is_file())
+                    || !path
+                        .parent()
+                        .is_some_and(|p| p.symlink_metadata().is_ok_and(|s| s.is_dir()))
+                {
+                    return Err(CasError::InvalidInput(
+                        "Recheck missing or replaced CAS files before GC".into(),
+                    ));
+                }
+                report.unreferenced_blobs.push(hash.clone());
+            }
+        }
+        report.unreferenced_blobs.sort();
+        report.unreferenced_blobs.dedup();
+        if report.unreferenced_blobs.is_empty() {
+            return Ok(0);
+        }
+        Ok(self.apply_gc(report, false)?.unreferenced_blobs.len())
+    }
+
+    fn apply_gc(&self, report: GcReport, sweep_empty_shards: bool) -> Result<GcReport, CasError> {
         let journals = self.journals()?;
         let q_session = self
             .home
@@ -357,9 +394,11 @@ impl CasStore {
             return Err(err);
         }
 
-        for shard in list_direct_children(&self.home.cas_dir())? {
-            if shard.is_dir() {
-                let _ = fs::remove_dir(&shard);
+        if sweep_empty_shards {
+            for shard in list_direct_children(&self.home.cas_dir())? {
+                if shard.is_dir() {
+                    let _ = fs::remove_dir(&shard);
+                }
             }
         }
 

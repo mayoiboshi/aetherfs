@@ -10,6 +10,8 @@ mod env_base;
 mod error;
 mod gc;
 mod home;
+mod history;
+pub use history::{HistoryContent, HistoryUsage};
 mod journal;
 mod project_deletion;
 mod tree;

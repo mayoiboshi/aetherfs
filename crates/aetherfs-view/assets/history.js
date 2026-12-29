@@ -213,7 +213,7 @@ function renderHistoryTab() {
 
   let listHtml = '<div class="card card-pad tl-list">' +
     '<div class="card-head"><h2 class="card-title">' + icon("clock", 15) + " " + esc(t("timelineTitle")) + ' <span class="count-pill">' + snaps.length + "</span></h2>" +
-      '<div class="tl-header-actions"><span class="muted" style="font-size:12px">' + esc(L("查看任意存档的变化", "Inspect changes")) + '</span><button type="button" class="link-btn" data-action="open-history-diff-picker">' + esc(L("选择存档对比", "Compare Checkpoints")) + "</button></div></div>" +
+      '<div class="tl-header-actions">' + checkpointStorageEntry() + '<span class="muted" style="font-size:12px">' + esc(L("查看任意存档的变化", "Inspect changes")) + '</span><button type="button" class="link-btn" data-action="open-history-diff-picker">' + esc(L("选择存档对比", "Compare Checkpoints")) + "</button></div></div>" +
     '<p class="muted" data-checkpoint-scope style="margin:0 0 10px;font-size:12px;line-height:1.6">' +
       esc(t("checkpointModalSub")) + " " +
       esc(L("需要锁定交付版本时，点「"+t("freezeDeliveryBtn")+"」。",

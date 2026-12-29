@@ -25,6 +25,7 @@ pub struct ScratchUsage {
 
 #[derive(Debug, Serialize)]
 pub struct ScratchPreview {
+    pub reviews: Vec<crate::StorageReview>,
     pub items: Vec<ScratchUsage>,
     pub confirmation: Option<String>,
 }
@@ -111,6 +112,9 @@ fn inventory(root: &Path, measure: bool) -> Result<Inventory, WorkspaceError> {
         }
         if entry.depth() == 1 {
             out.children.push(entry.file_name().to_owned());
+        }
+        if entry.file_name() == ".afs-keep" {
+            out.protected = Some("keep_marker");
         }
         if entry.file_name().eq_ignore_ascii_case(".git")
             || (entry.file_name() == "HEAD"
@@ -393,11 +397,27 @@ impl WorkspaceManager {
         keys.into_iter().map(|id| self.get_workspace(id)).collect()
     }
 
+    fn scratch_dependencies(
+        &self,
+        items: &[Selection],
+    ) -> Result<Vec<crate::StorageReview>, WorkspaceError> {
+        let mut reviews = Vec::new();
+        for item in items.iter().filter(|i| i.row.status == "ready") {
+            let r = self.inspect_storage(&item.row.ws_id)?;
+            if r.temporary_references > 0 || r.incomplete {
+                reviews.push(r);
+            }
+        }
+        Ok(reviews)
+    }
+
     pub fn preview_scratch(&self, ids: &[String]) -> Result<ScratchPreview, WorkspaceError> {
         let rows = self.selected_records(ids)?;
         let items = self.scratch_selection(&rows, false);
-        let confirmation = confirmation(&items)?;
+        let reviews = self.scratch_dependencies(&items)?;
+        let confirmation = confirmation(&items, &reviews)?;
         Ok(ScratchPreview {
+            reviews,
             items: items.into_iter().map(|s| s.row).collect(),
             confirmation,
         })
@@ -428,7 +448,8 @@ impl WorkspaceManager {
             ));
         }
         let items = self.scratch_selection(&self.selected_records(ids)?, true);
-        if confirmation(&items)?.as_deref() != Some(token) {
+        let reviews = self.scratch_dependencies(&items)?;
+        if confirmation(&items, &reviews)?.as_deref() != Some(token) {
             return Err(changed());
         }
         let mut staged = Vec::new();
@@ -439,6 +460,9 @@ impl WorkspaceManager {
                 staged.last_mut().unwrap().take()?;
             }
             after_stage()?;
+            if self.scratch_dependencies(&items)? != reviews {
+                return Err(changed());
+            }
             let roots: Vec<_> = staged.iter().map(|s| s.path.as_path()).collect();
             if !open_roots(&roots)?.is_empty() {
                 return Err(changed());
@@ -489,9 +513,13 @@ impl WorkspaceManager {
     }
 }
 
-fn confirmation(items: &[Selection]) -> Result<Option<String>, WorkspaceError> {
+fn confirmation(
+    items: &[Selection],
+    reviews: &[crate::StorageReview],
+) -> Result<Option<String>, WorkspaceError> {
     let mut h = blake3::Hasher::new();
-    h.update(b"afs-scratch-clean-v1\0");
+    h.update(b"afs-scratch-clean-v2\0");
+    h.update(&serde_json::to_vec(reviews)?);
     for item in items {
         if item.row.status != "ready" {
             return Ok(None);

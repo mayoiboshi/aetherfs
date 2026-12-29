@@ -1,3 +1,5 @@
 ## AetherFS workspaces
 
 For AFS tasks, including resumed sessions, shortcuts and nested repositories, load the `aetherfs` skill. Before editing, run `afs whereami --json --json-errors` from the actual working directory. If a task or handoff names a workspace, add `--expect <full-ws-id>` using that independent ID. On a mismatch or failed check, pause writes there and verify the intended folder. Use `afs context --ws <verified-id> --json` to check the project, checkpoint and mounted inputs. Keep shared inputs read-only and concurrent writers in separate workspaces. Ordinary work outside AFS needs no AFS setup.
+
+Keep temporary directories disposable. Preserve unique inputs, reusable tools, progress and required runtimes outside `scratch/` and build caches. Before checkpointing, finalizing, archiving or cleaning, follow the skill's `references/storage.md`. Verify cold rebuild paths without clearing live files. If the installed client lacks `afs storage review`, inspect paths manually. Never infer cleanup permission from a directory name.

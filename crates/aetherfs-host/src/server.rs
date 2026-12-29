@@ -506,7 +506,7 @@ fn dispatch_request(
     }
 
     match req.op.as_str() {
-        "whereami" | "context" | "status" | "checkpoint" | "publish" | "diff" | "delivery_create" => {}
+        "whereami" | "context" | "status" | "storage_review" | "checkpoint" | "publish" | "diff" | "delivery_create" => {}
         _ => {
             return HostResponse::policy(
                 "FORBIDDEN_OPERATION",
@@ -537,6 +537,10 @@ fn dispatch_request(
         "context" => {
             let ctx = build_workspace_context(&mgr, session_ws_id, Some((session_id,))).map_err(|e| map_host_error(&e))?;
             serde_json::to_value(ctx).map_err(|e| internal_json_err(&e))
+        }
+        "storage_review" => {
+            let r=mgr.storage_review(session_ws_id).map_err(|e|map_ws_err(&e))?;
+            serde_json::to_value(r).map_err(|e|internal_json_err(&e))
         }
         "status" if p.get("quick").and_then(|v| v.as_bool()) == Some(true) => {
             let ws = mgr.get_workspace(session_ws_id).map_err(|e| map_ws_err(&e))?;

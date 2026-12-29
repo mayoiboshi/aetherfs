@@ -33,6 +33,7 @@ impl WorkspaceManager {
             return Ok(None);
         };
         Ok(Some(DeliveryDetail {
+            storage_review: None,
             repos: db.list_delivery_repos(&delivery.delivery_id)?,
             plans: db.list_apply_plans(Some(&delivery.delivery_id), None)?,
             delivery,

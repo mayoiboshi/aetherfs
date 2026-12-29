@@ -590,3 +590,50 @@ fn ui_binds_prints_url_immediately_and_serves() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+
+#[test]
+fn storage_contract_preview_is_bound_to_workspace_limits_and_retains_published_files() {
+    let fx = Fixture::new();
+    let task = fx.run_json(&["spawn", "--name", "Retention"]);
+    let id = task["workspace"]["ws_id"].as_str().unwrap();
+    let other = fx.run_json(&["spawn", "--name", "Other"]);
+    let other_id = other["workspace"]["ws_id"].as_str().unwrap();
+    let root = Path::new(task["paths"]["work"].as_str().unwrap());
+    let checkpoint = |name: &str| {
+        fs::write(root.join("draft"), name).unwrap();
+        fx.run_json(&["checkpoint", "--ws", id, "-m", name])
+    };
+    fs::write(root.join("script.py"), "app = SCRATCH / 'build.app'").unwrap();
+    fs::write(root.join("artifacts/report.txt"), "published data").unwrap();
+    fx.run_json(&["publish", "--ws", id, "report.txt", "--title", "Report"]);
+    let report = fx.run_json(&["storage", "review", "--ws", id]);
+    assert_eq!(report["temporary_references"], 1);
+    let first = checkpoint("first");
+    fs::remove_file(root.join("artifacts/report.txt")).unwrap();
+    checkpoint("second");
+    let latest = checkpoint("third");
+    let inspect = fx.run_json(&["storage", "history", "--ws", id]);
+    assert_eq!(inspect["selected"], 0);
+    assert!(inspect["confirmation"].is_null());
+    let plan = fx.run_json(&["storage", "history", "--ws", id, "--keep-last", "1", "--dry-run"]);
+    let approve = plan["confirmation"].as_str().unwrap();
+    assert!(plan["published_bytes"].as_u64().unwrap() > 0);
+    for (target, limit) in [(other_id, "1"), (id, "2")] {
+        fx.run_err(
+            &["storage", "history", "--ws", target, "--keep-last", limit, "--confirm", approve],
+            3,
+            "HISTORY_PREVIEW_CHANGED",
+        );
+    }
+    let args = ["storage", "history", "--ws", id, "--keep-last", "1", "--confirm", approve];
+    let applied = fx.run_json(&args);
+    assert_eq!(applied["applied"], true);
+    assert_eq!(applied["orphan_blobs"], applied["collected_blobs"]);
+    let saved = fx.run_json(&["storage", "history", "--ws", id]);
+    assert_eq!(saved["snapshots"].as_array().unwrap().len(), 1);
+    assert_eq!(saved["snapshots"][0]["snapshot"]["snap_id"], latest["snapshot"]["snap_id"]);
+    assert_ne!(saved["snapshots"][0]["snapshot"]["snap_id"], first["snapshot"]["snap_id"]);
+    fx.run_err(&args, 3, "HISTORY_PREVIEW_CHANGED");
+    assert_eq!(fs::read(root.join("draft")).unwrap(), b"third");
+}

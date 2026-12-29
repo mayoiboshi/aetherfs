@@ -1,5 +1,7 @@
 # Checkpoint, compare and deliver
 
+Before checkpoint or finalization, review [directory dependencies](storage.md). A checkpoint omits verified temporary trees. A successful freeze alone does not prove the product can be rebuilt.
+
 ### 4. Checkpoint, rollback, and fork
 
 ```bash

@@ -13,6 +13,7 @@ function scratchEntry(ws) {
 function scratchReason(status) {
   return ({
     empty:L("已为空","Empty"), archived:L("已归档","Archived"), unmanaged:L("非托管目录","Not managed"),
+    keep_marker:L("含 .afs-keep 保留标记","Protected by .afs-keep"),
     repository:L("含 Git 仓库","Contains Git repo"), busy:L("使用中","In use"),
     recovery:L("有文件待核对","Review retained files"),
     busy_unknown:L("无法确认占用","Usage check failed"), identity_review:L("需核对标识","Review identity"),
@@ -124,7 +125,11 @@ function renderScratchModal(m) {
   } else if (m.phase === "review") {
     const p = m.preview;
     title = p.confirmation ? L("确认清理临时文件？","Clear temporary files?") : L("请重新选择工作区","Review your selection");
-    body = scratchSummary(p) + (p.confirmation
+    const measured=p.items.every(row=>row.usage?.private_bytes!=null);
+    const privateBytes=measured?p.items.reduce((n,row)=>n+row.usage.private_bytes,0):null;
+    const estimate=measured?lifeBytes(privateBytes):L("待核实","Unknown");
+    body = scratchSummary(p) + (p.confirmation?'<p class="life-hint">'+esc(L("预计可释放 ","Estimated release "))+estimate+
+      ' · '+esc(L("只估算 APFS 独占空间。共享副本或升级备份仍可能保留数据。","Only APFS private bytes count. Clones or upgrade backups may still hold data."))+'</p>':"") + (p.reviews||[]).map(r=>'<p>'+esc(r.ws_id)+'</p>'+storageEvidence(r)).join("") + (p.confirmation
       ? `<p class="scratch-warning">${L("将永久删除以上工作区中 scratch/ 的内容，保留目录本身。临时文件无法从 AFS 存档恢复。请确认无需保留，并停止使用这些文件。",
         "Permanently remove the contents of these scratch folders, keeping the folders themselves. AFS checkpoints cannot restore temporary files. Stop using them before continuing.")}</p>`
       : `<p>${L("所选目录中有不可清理项，尚未删除任何文件。","Some folders cannot be cleared. Nothing was removed.")}</p>`);

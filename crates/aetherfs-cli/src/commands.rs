@@ -137,6 +137,10 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
         return route_managed_command(&client, &cli.command);
     }
 
+    if let Command::Storage(ref cmd @ crate::storage::StorageCommand::Backup { .. }) = cli.command {
+        return crate::storage::backup(cli.home,cmd);
+    }
+
     if matches!(cli.command, Command::Auth(_)) {
         let Command::Auth(args) = cli.command else {
             unreachable!()
@@ -515,10 +519,13 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
         }
         Command::Checkpoint(args) => {
             let res = mgr.checkpoint(&args.ws, Some(args.message))?;
-            let human = format!(
+            let mut human = format!(
                 "Checkpoint {} created for workspace {}\n  files: {}, entries: {}, reused_blobs: {}, new_blobs: {}, shared asset references: {}\n",
                 res.snapshot.snap_id, args.ws, res.snapshot.file_count, res.entries_count, res.reused_blobs, res.new_blobs, res.asset_ids.len()
             );
+            if !res.storage_warnings.is_empty() {
+                human.push_str(&format!("  Storage warnings: {}. Inspect with afs storage review --ws {}.\n", res.storage_warnings.len(),args.ws));
+            }
             Ok(CommandOutput::ok(serde_json::to_value(&res)?, human))
         }
         Command::Rollback(args) => {
@@ -726,6 +733,9 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                     detail.artifacts.len(),
                     detail.delivery.status,
                 );
+                if let Some(review) = &detail.storage_review {
+                    human.push_str(&crate::storage::summary(review));
+                }
                 human.push_str(&format_artifact_review(&detail.artifact_review));
                 for r in &detail.repos {
                     human.push_str(&format!(
@@ -1071,6 +1081,7 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
             let human = format!("Workspace {} rehydrated (state: {})\n", ws.ws_id, ws.state);
             Ok(CommandOutput::ok(serde_json::to_value(&ws)?, human))
         }
+        Command::Storage(cmd) => crate::storage::execute(&mgr, cmd),
         Command::Gc(args) => {
             let report = mgr.store().gc(args.apply, args.include_env)?;
             let human = format!(
@@ -2234,6 +2245,11 @@ fn route_managed_command(client: &HostClient, cmd: &Command) -> Result<CommandOu
             crate::cli::DeliveryCommand::Show(_) => Route::Refuse("delivery show"),
         },
         Command::Apply(_) => Route::Refuse("apply"),
+        Command::Storage(crate::storage::StorageCommand::Review { ws }) =>
+            Route::Call("storage_review", json!({"ws_id":ws})),
+        Command::Storage(crate::storage::StorageCommand::Backup { .. }) => Route::Refuse("storage backup"),
+        Command::Storage(crate::storage::StorageCommand::RestoreScratch { .. }) => Route::Refuse("storage restore-scratch"),
+        Command::Storage(_) => Route::Refuse("storage history"),
         Command::Gc(_) => Route::Refuse("gc"),
         Command::Repair(_) => Route::Refuse("repair"),
         Command::Rollback(_) => Route::Refuse("rollback"),

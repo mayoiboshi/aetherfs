@@ -13,6 +13,7 @@
 /* include:project-repos.css */
 /* include:project-order.css */
 /* include:scratch.css */
+/* include:lifecycle.css */
 </style>
 </head>
 <body>
@@ -1152,6 +1153,7 @@ async function submitDeleteInput() {
 /* include:project-repos.js */
 /* include:identity-repair.js */
 /* include:scratch.js */
+/* include:lifecycle.js */
 /* include:dialogs.js */
 
 let deliveryDetailRequest = 0;
@@ -1969,7 +1971,7 @@ async function submitProjectCreate() {
 
 async function submitCheckpoint() {
   const m = state.modal;
-  if (!m || m.kind !== "checkpoint" || m.busy || !loadedWorkspace(m.wsId)) return;
+  if (!m || m.kind !== "checkpoint" || m.storagePending || m.busy || !loadedWorkspace(m.wsId)) return;
   syncModalFromDom();
   m.busy = true;
   m.error = null;
@@ -1995,7 +1997,7 @@ async function submitCheckpoint() {
 
 async function submitDeliveryCreate(openApplyAfter, prefillOnly) {
   const m = state.modal;
-  if (!m || m.kind !== "delivery" || !loadedWorkspace(m.wsId)) return;
+  if (!m || m.kind !== "delivery" || m.storagePending || !loadedWorkspace(m.wsId)) return;
   syncModalFromDom();
   if (m.busy) return;
   const openApplyAfterFinal = openApplyAfter || !!m.hintApplyAfter;
@@ -2479,6 +2481,8 @@ document.addEventListener("toggle", ev => {
 document.addEventListener("click", async ev => {
   const target = ev.target;
   if (!target || !target.closest) return;
+  const life=target.closest("[data-lifecycle]");
+  if (life) {await historyAction(life.dataset.lifecycle);return;}
   const scratchButton = target.closest("[data-scratch-action]");
   if (scratchButton) {
     await handleScratch(scratchButton);

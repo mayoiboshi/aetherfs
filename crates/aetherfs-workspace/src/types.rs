@@ -296,6 +296,8 @@ impl From<aetherfs_apfs::TreeUsage> for TreeUsageSummary {
 /// Result of a `checkpoint` operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CheckpointResult {
+    #[serde(default, skip_serializing_if="Vec::is_empty")]
+    pub storage_warnings: Vec<crate::StorageFinding>,
     pub snapshot: SnapshotRecord,
     pub entries_count: usize,
     pub reused_blobs: usize,

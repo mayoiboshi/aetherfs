@@ -1,5 +1,7 @@
 # Agent launch and managed sessions
 
+Storage-aware clients can request `afs storage review --ws "$WS" --json` for the current managed workspace. History pruning and offline backup stay on the host. See [storage guidance](storage.md).
+
 ## Human Quick Start: Shortcut Links, Multi-Agent Launcher & Folder Views
 
 - **Shortcut links (`~/AetherFS/<name>`)**: on the default home (`$HOME/.aetherfs`, when `AETHERFS_HOME` is unset and `--home` is not overridden), AetherFS maintains symlinks in `~/AetherFS/<sanitized-name>` (and internal `<home>/links/<sanitized-name>`) pointing to each active workspace's `work/` directory. Duplicate names automatically get a `-<short-ws-id>` suffix; existing non-symlink files/dirs or symlinks to other targets are never overwritten. Links are removed on `dehydrate`/delete, restored on `rehydrate`/`fork`/`spawn`, and reconciled by `afs repair` (JSON receipt includes `synced_links` and `shortcuts_dir`). With an isolated `AETHERFS_HOME` (e.g. trials/tests), only `<home>/links` is written unless `AETHERFS_SHORTCUTS_DIR` is explicitly set.

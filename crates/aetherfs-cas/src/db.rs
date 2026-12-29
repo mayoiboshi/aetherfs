@@ -508,6 +508,59 @@ impl MetaDb {
         Ok(conn.query_row("PRAGMA user_version", [], |row| row.get(0))?)
     }
 
+    /// Only for a quiescent, exclusively leased offline backup. SQLite must
+    /// neither migrate the source nor create WAL sidecars while measuring it.
+    pub fn offline_registry(path: &Path) -> Result<Self, CasError> {
+        use rusqlite::OpenFlags;
+        let dir = path
+            .parent()
+            .ok_or_else(|| CasError::InvalidInput("Missing registry directory".into()))?;
+        for name in ["meta.db-journal", "meta.db-wal", "meta.db-shm"] {
+            match dir.join(name).symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Ok(m) if m.is_file() && m.len() == 0 => (),
+                _ => {
+                    return Err(CasError::InvalidInput(
+                        "Close all clients and checkpoint the WAL before offline backup".into(),
+                    ));
+                }
+            }
+        }
+        if !path.is_absolute() || !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            return Err(CasError::InvalidInput(
+                "Expected an existing regular registry".into(),
+            ));
+        }
+        let escaped: String = path
+            .as_os_str()
+            .as_encoded_bytes()
+            .iter()
+            .map(|b| format!("%{b:02x}"))
+            .collect();
+        let conn = Connection::open_with_flags(
+            format!("file:{escaped}?mode=ro&immutable=1"),
+            OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let db = Self {
+            conn,
+            session: None,
+        };
+        if !(5..=CURRENT_SCHEMA_VERSION).contains(&db.schema_version()?)
+            || db
+                .conn
+                .query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))?
+                != "ok"
+            || db.conn.prepare("PRAGMA foreign_key_check")?.exists([])?
+        {
+            return Err(CasError::InvalidInput(
+                "Unsupported or inconsistent offline registry".into(),
+            ));
+        }
+        Ok(db)
+    }
+
     /// Read the existing registry without creating a database or migrating it.
     pub fn open_read_only(path: &Path) -> Result<Self, CasError> {
         use rusqlite::OpenFlags;
@@ -1747,6 +1800,15 @@ impl MetaDb {
 
     pub fn delete_snapshot(&self, snap_id: &str) -> Result<bool, CasError> {
         let tx = self.unchecked_transaction()?;
+        let removed = Self::delete_snapshot_tx(&tx, snap_id)?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    pub(crate) fn delete_snapshot_tx(
+        tx: &rusqlite::Transaction<'_>,
+        snap_id: &str,
+    ) -> Result<bool, CasError> {
         let successor: Option<String> = tx
             .query_row(
                 "SELECT snap_id FROM snapshot_aliases WHERE owner=?1 ORDER BY snap_id LIMIT 1",
@@ -1779,7 +1841,6 @@ impl MetaDb {
             [snap_id],
         )?;
         let removed = tx.execute("DELETE FROM snapshots WHERE snap_id = ?1", params![snap_id])? > 0;
-        tx.commit()?;
         Ok(removed)
     }
 

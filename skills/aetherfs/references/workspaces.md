@@ -15,10 +15,11 @@ Each workspace `<ws_root>` (reported as `paths.root` in `afs spawn --json`) has:
 | `work/` | Working directory (`cwd` for `afs run`). For single Git repos it holds the root checkout and `.git`. | Yes |
 | `work/AGENTS.md` | Workspace rules & layout guide (standard scaffold; non-destructive — never overwritten). | Yes |
 | `work/STATUS.md` | Handoff status card: goal, progress, repos/branches, blockers, next steps (standard scaffold). | Yes |
-| `work/inputs/` | External input materials (treat as read-only reference; do not overwrite). | Yes |
+| `work/inputs/` | External input materials (read-only reference, never overwrite). | No writes to mounted assets |
 | `work/docs/` | Design docs, research notes, plans. | Yes |
 | `work/repos/` | Place cloned/associated code repositories here (each subdir can be a Git repo; AetherFS auto-discovers them). | Yes |
 | `work/artifacts/` | Primary deliverables directory for humans (`$AETHERFS_ARTIFACTS` points here). | Yes |
+| `work/state/` | Optional ordinary checkpoint data in scaffolded workspaces. Keep private progress and non-rebuildable intermediates outside temporary paths. | Yes |
 | `work/scratch/` | Only a scaffold-created and identity-verified directory is disposable. User-owned paths and old workspaces without a trusted record are preserved. | Yes |
 | `<ws_root>/outputs/` | Legacy deliverables directory (`$AETHERFS_OUTPUTS`); kept for backwards compatibility. `publish` falls back to it. | Yes |
 | `tmp/` | Ephemeral scratch excluded from snapshots. `TMPDIR`, `TEMP`, `TMP` and the zsh `TMPPREFIX` use this directory. Set explicit temporary output paths for tools that ignore them. | Yes |
@@ -37,7 +38,7 @@ Rules for sandboxed execution (`afs run`):
 1. Only `work/`, `outputs/`, `tmp/` (and `.agent-home/` with `--isolated-home`) are writable inside Seatbelt. All other filesystem writes fail with `EPERM` (`Operation not permitted`).
 2. Never try to write to the original repository, its `.git`, `$HOME/.aetherfs/cas`, `env/`, `bases/`, `meta.db`, or sibling workspaces. They are protected by both sandbox policy and `deny_write`.
 3. Inside `afs run`, environment variables are set: `AETHERFS_WS`, `AETHERFS_WORK` (`work/`), `AETHERFS_ARTIFACTS` (`work/artifacts/`, primary deliverables), `AETHERFS_OUTPUTS` (legacy `<ws>/outputs/`), `TMPDIR`/`TEMP`/`TMP` (`tmp/`), plus managed host credentials `AETHERFS_HOST_SOCK`, `AETHERFS_HOST_TOKEN`, `AETHERFS_MANAGED=1` (valid only for the lifetime of that `afs run` process). Pass `--profile codex` or `--profile claude` if a nested agent needs host config/cache write access when not using `--isolated-home`.
-4. Always place final human-facing deliverables in `work/artifacts/` (`$AETHERFS_ARTIFACTS`) and run `afs publish`. Publishing stores a compressed CAS copy, registers the artifact, and refreshes `INDEX.md` so humans can find it on disk and in `afs ui`.
+4. Always place final human-facing deliverables in `work/artifacts/` (`$AETHERFS_ARTIFACTS`) and register only intended, authorized versions using `afs publish`. Publishing stores a compressed CAS copy, registers the artifact, and refreshes `INDEX.md` so humans can find it on disk and in `afs ui`.
 5. `publish` resolves `<rel-path>` in `work/artifacts/<rel-path>` first, falling back to `<ws>/outputs/<rel-path>`. Passing `artifacts/<subpath>` also works (normalized to `work/artifacts/<subpath>`). Paths must be clean relative paths (no leading `/`, no `..`, no symlinks escaping either root) pointing to a regular file.
 6. Use `tmp/` for disposable experiments. Only a verified scaffold `work/scratch/` is excluded from snapshots and diffs. Its contents are discarded on rollback and dehydrate. Never assume an existing path is disposable based on its name.
 7. Maintain `work/STATUS.md` as you reach milestones so the next agent (or human) can pick up context immediately.

@@ -1,0 +1,36 @@
+.life-pane {container-type:inline-size;min-width:0;overflow-wrap:anywhere;line-height:1.55;font-size:13px}
+.modal-card:has(.life-pane) {background:linear-gradient(135deg,var(--glass),var(--chrome)),var(--surface)}
+.life-controls {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px}
+.life-controls label {display:grid;gap:6px;font-size:12px;color:var(--muted)}
+.life-controls input {min-width:0;width:100%}
+.life-hint,.life-evidence p,.life-name small,.life-size small,.life-owners small {color:var(--muted);font-size:12px;line-height:1.5}
+.life-hint {margin:9px 0}
+.life-evidence {margin:8px 0 14px;overflow-wrap:anywhere}
+.life-owners summary,.life-evidence summary {color:var(--accent-text);cursor:pointer;font-size:13px;font-weight:520}
+.life-evidence summary,.life-caution {color:var(--amber)}
+.life-owners ul,.life-evidence ul,.life-list {list-style:none;margin:7px 0 0;padding:0;max-height:min(36dvh,350px);overflow:auto;overscroll-behavior:contain}
+.life-evidence li,.life-owners li,.life-metrics {display:flex;align-items:baseline;justify-content:space-between;gap:8px 15px;padding:7px 0;font-size:12px}
+.life-evidence li span,.life-owners li span {flex:0 0 auto}
+.life-evidence code,.life-owners code {overflow-wrap:anywhere;white-space:normal;user-select:text}
+.life-metrics {margin:15px 0 12px;padding:12px 0;flex-wrap:wrap;border-block:1px solid var(--border);color:var(--muted)}
+.life-metrics strong {font-weight:560;font-variant-numeric:tabular-nums;color:var(--text)}
+.life-list label {display:grid;grid-template-columns:16px minmax(0,1fr) minmax(84px,128px) minmax(82px,112px);align-items:center;gap:12px;padding:11px 5px;border-bottom:1px solid var(--border)}
+.life-list label:has(input:not(:disabled)) {cursor:pointer}
+.life-list label:hover,.life-list label:focus-within {background:var(--surface-hover)}
+.life-list input {margin:0;width:15px;height:15px;accent-color:var(--accent)}
+.life-name {grid-column:2;min-width:0;font-weight:520}
+.life-size,.life-reason {text-align:right;font-size:12px}
+.life-list small,.life-owners small {display:block;font-weight:400;user-select:text;font-size:11.5px;margin-top:3px}
+.life-summary {margin:16px 0 8px;font-variant-numeric:tabular-nums}
+.life-footer {display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;width:100%;min-width:0}
+.life-footer .btn {max-width:100%;height:auto;min-height:30px;white-space:normal}
+[data-storage-review] {font-size:12px;margin-bottom:10px}
+@container (max-width:560px) {
+  .life-controls {gap:8px}
+  .life-controls label {align-content:space-between}
+  .life-list label {grid-template-columns:16px minmax(0,1fr) minmax(72px,102px);gap:4px 8px}
+  .life-size {grid-column:3}
+  .life-reason {grid-column:2;text-align:left}
+  .life-metrics {align-items:start;flex-direction:column}
+  .life-evidence li {flex-direction:column}
+}

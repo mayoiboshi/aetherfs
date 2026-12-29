@@ -21,6 +21,10 @@ afs whereami --json --json-errors
 - For `inside: false`, ordinary non-AFS work needs no AFS action. For an AFS task, locate the intended workspace first. When given a custom home, consistently pass `--home` or set `AETHERFS_HOME`. If the GUI shell lacks `afs` on PATH, try `"$HOME/.local/bin/afs"`.
 - `managed` identifies this caller. If `managed_writer_active` is true while `managed` is false, avoid concurrent edits. The desktop launcher does not guarantee the current folder, active conversation or writer isolation. Check symlink destinations and every tool's edit root.
 
+## Protect the next session
+
+Keep `scratch/`, `TMPDIR` and `AETHERFS_CACHE` disposable. Do not rely on them for the only copy of an input, tool, runtime or progress file. Before a checkpoint, final delivery, archive or cleanup, read [storage guidance](references/storage.md). Check that a cold restore can rebuild without the previous temporary tree. Use `afs storage review --ws "$WS" --json` when supported. Otherwise inspect the dependencies manually. Never test recoverability by clearing live data.
+
 ## Work and hand off
 
 1. Edit only the authorized task's working tree. Respect its repository layout, existing user changes and ignore rules. Use `inputs/` read-only. Prefer an existing project asset over another import. Checkpoints record mounted references. Keep temporary builds in managed `scratch/` or the session temp directory when available.
@@ -30,6 +34,7 @@ afs whereami --json --json-errors
 
 ## Reference by task
 
+- [Storage, directory placement, temporary dependencies, retention and upgrade backups](references/storage.md)
 - [Projects, spawn, asset and dependency setup](references/workspaces.md)
 - [Desktop and terminal launch, managed commands, UI](references/sessions.md)
 - [Checkpoints, forks, diffs, publication and reviewed delivery](references/delivery.md)

@@ -31,7 +31,7 @@ pub(crate) struct Confirm {
     confirm: String,
 }
 
-async fn run<T: Send + 'static>(
+pub(crate) async fn run<T: Send + 'static>(
     home: AetherHome,
     action: impl FnOnce(WorkspaceManager) -> Result<T, WorkspaceError> + Send + 'static,
 ) -> Result<Json<T>, Response> {

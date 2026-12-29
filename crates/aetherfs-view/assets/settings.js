@@ -54,7 +54,7 @@ function renderSpaceAdminTab() {
       " · " + esc(L("与其他工作区共享 ", "Shared ")) + '<strong class="num">' + esc(fmtBytes(cowB)) + "</strong>" +
       " · " + esc(L("全局占用 ", "Total ")) + '<strong class="num" style="color:var(--accent)">' + esc(fmtBytes(globalFootprintBytes())) + "</strong>" +
     "</p>" +
-    '<div class="scratch-entry">' + scratchButton + scratchEntry() + '</div>' +
+    '<div class="scratch-entry">' + scratchButton + scratchEntry() + checkpointStorageEntry() + '</div>' +
     advFold(L("查看详细空间账本与口径说明", "View Detailed Storage Ledger & Accounting Notes"), spaceFoldBody) +
   "</div>";
 

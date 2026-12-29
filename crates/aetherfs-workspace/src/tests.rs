@@ -10,6 +10,8 @@ use tempfile::TempDir;
 use crate::*;
 
 mod safety;
+mod history;
+mod storage;
 mod rollback_protection;
 mod symlink_restore;
 mod assets;

@@ -187,6 +187,7 @@ impl WorkspaceManager {
         }
 
         Ok(CheckpointResult {
+            storage_warnings: crate::storage_review::captured_warnings(&entries,skip_scratch),
             snapshot: snap_rec,
             entries_count: entries.len(),
             shared_manifest,

@@ -27,6 +27,8 @@ pub struct DeliveryCreateRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeliveryDetail {
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub storage_review: Option<crate::StorageReview>,
     pub delivery: DeliveryRecord,
     pub repos: Vec<DeliveryRepoRecord>,
     pub artifacts: Vec<DeliveryArtifactRecord>,
@@ -284,12 +286,15 @@ impl WorkspaceManager {
         };
 
         let versions = self.store.db().list_artifact_versions(&req.ws_id, None)?;
+        let review = self.inspect_storage(&req.ws_id)?;
         let checkpoint = self.checkpoint_checked(
             &req.ws_id,
             Some(format!("delivery: {}", req.title)),
             |entries, git, shared| self.check_delivery_changes(&ws, entries, git, shared, &versions),
         )?;
-        self.freeze_checkpoint(req, &ws, checkpoint.snapshot, branch_default, versions)
+        let mut detail = self.freeze_checkpoint(req, &ws, checkpoint.snapshot, branch_default, versions)?;
+        if review.needs_review(){ detail.storage_review=Some(review); }
+        Ok(detail)
     }
 
     pub(crate) fn freeze_checkpoint(
@@ -448,6 +453,7 @@ impl WorkspaceManager {
             // The immutable delivery owns the bundle as soon as the transaction succeeds.
             // A later index refresh must never delete committed delivery data.
             Ok(DeliveryDetail {
+                storage_review: None,
                 delivery: record,
                 repos: delivery_repos,
                 artifacts: delivery_artifacts,
@@ -486,6 +492,7 @@ impl WorkspaceManager {
         let artifacts = self.store.db().list_delivery_artifacts(delivery_id)?;
         let plans = self.store.db().list_apply_plans(Some(delivery_id), None)?;
         Ok(DeliveryDetail {
+            storage_review: None,
             delivery,
             repos,
             artifacts,
