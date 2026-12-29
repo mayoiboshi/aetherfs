@@ -504,3 +504,8 @@ html[lang=en] #sidebarCreateActions .sidebar-create-btn {font-size:11.5px;gap:3p
   .live-code-tools .code-basis {margin-inline-start:0}
   .file-browser .live-code-tools .code-filter-group .search-box {flex:1}
 }
+
+.retention-scope, .retention-group { border-top: 1px solid var(--border); padding: 9px 0; overflow-wrap: anywhere; }
+.retention-scope p, .retention-group p { margin: 5px 0; font-size: 12px; line-height: 1.5; }
+.retention-group summary { cursor: pointer; font-weight: 550; }
+.retention-group ul { font-size: 12px; line-height: 1.55; max-height: 150px; overflow: auto; padding-left: 19px; margin: 6px 0; }

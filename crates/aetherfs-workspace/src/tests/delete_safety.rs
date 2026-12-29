@@ -628,3 +628,28 @@ fn a_checkpoint_can_be_the_only_remaining_copy_of_a_draft_or_staged_change() {
         assert!(mgr.store.db().get_snapshot(&snap).unwrap().is_some());
     }
 }
+
+#[test]
+fn stale_removal_previews_never_authorize_new_bytes_or_members() {
+    let (tmp,_,mgr)=setup();
+    let origin=tmp.path().join("origin");
+    init_git_repo(&origin);
+    let project=mgr.project_create(CreateProjectRequest{name:"scope".into(),root_path:None,
+        description:None,create_default_workspace:false}).unwrap().project.project_id;
+    let w=spawn_git_ws(&mgr,&origin,Some(project.clone()));
+    let id=&w.workspace.ws_id;
+    let file=w.paths.work.join("tracked.txt");
+    fs::write(&file,b"draft").unwrap();
+    let token=mgr.workspace_delete_preflight(id).unwrap().confirmation;
+    fs::write(&file,b"other").unwrap();
+    assert_eq!(mgr.workspace_delete_checked(id,true,Some(&token)).unwrap_err().error_code(),"DELETE_PREFLIGHT_STALE");
+    let batch=mgr.project_delete_preflight(&project).unwrap();
+    assert!(batch.requires_force && batch.workspaces.len()==1);
+    let other=spawn_git_ws(&mgr,&origin,Some(project.clone()));
+    assert_eq!(mgr.project_delete_checked(&project,true,true,Some(&batch.confirmation)).unwrap_err().error_code(),"DELETE_PREFLIGHT_STALE");
+    assert_eq!(fs::read(file).unwrap(),b"other");
+    assert!(other.paths.root.exists());
+    let token=mgr.workspace_delete_preflight(id).unwrap().confirmation;
+    mgr.workspace_delete_checked(id,true,Some(&token)).unwrap();
+    assert!(other.paths.root.exists());
+}

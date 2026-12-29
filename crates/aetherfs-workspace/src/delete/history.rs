@@ -98,6 +98,7 @@ impl WorkspaceManager {
     pub(super) fn check_local_history(
         &self,
         ws: &WorkspaceRecord,
+        current: &[SnapshotEntry],
         baseline: Option<&ImportBaseline>,
         exports: &Exports,
         risks: &mut Vec<RetentionRisk>,
@@ -107,7 +108,6 @@ impl WorkspaceManager {
         if snaps.is_empty() {
             return Ok(());
         }
-        let current = self.live_entries(&ws.ws_id)?;
         let live: BTreeMap<_, _> = current
             .iter()
             .map(|e| ((e.scope.as_str(), e.rel_path.as_str()), e))

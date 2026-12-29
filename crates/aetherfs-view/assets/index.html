@@ -2335,9 +2335,12 @@ document.addEventListener("change", async ev => {
       m.include_local = el.checked;
     } else if (m.kind === "deleteProject" && id === "mdp_delete_ws") {
       m.deleteWorkspaces = !!el.checked;
-      if (!m.deleteWorkspaces) m.needForce = false;
-      m.error = null;
-      renderModal();
+      m.stale = false;
+      fetchProjectDeletion(m);
+    } else if (m.kind === "deleteProject" && id === "mdp_forceAck") {
+      m.forceAck = !!el.checked;
+      const submit = root_query('[data-action="submit-delete-project"]');
+      if (submit) submit.disabled = !canRemoveProject(m);
     } else if (m.kind === "deleteWs" && id === "mdw_forceAck") {
       m.forceAck = !!el.checked;
       const forceBtn = root_query('[data-action="force-delete-ws"]');

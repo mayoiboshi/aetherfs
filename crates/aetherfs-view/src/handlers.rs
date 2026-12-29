@@ -850,11 +850,15 @@ pub(crate) async fn project_detail(
 #[derive(Debug, Default, Deserialize)]
 pub struct DeleteWorkspaceQuery {
     #[serde(default)]
+    pub confirm: Option<String>,
+    #[serde(default)]
     pub force: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 pub struct DeleteProjectQuery {
+    #[serde(default)]
+    pub confirm: Option<String>,
     #[serde(default)]
     pub delete_workspaces: Option<String>,
     #[serde(default)]
@@ -903,7 +907,7 @@ pub(crate) async fn delete_workspace(
     tokio::task::spawn_blocking(move || {
         let mgr = WorkspaceManager::open(home)
             .map_err(|e| workspace_error_response(WorkspaceError::from(e)))?;
-        mgr.workspace_delete(&id, force)
+        mgr.workspace_delete_checked(&id, force, query.confirm.as_deref())
             .map(Json)
             .map_err(workspace_error_response)
     })
@@ -945,6 +949,18 @@ pub(crate) async fn workspace_delete_preflight(
     .map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
 }
 
+pub(crate) async fn project_delete_preflight(
+    State(home): State<AetherHome>, AxumPath(id): AxumPath<String>,
+) -> Result<Json<aetherfs_workspace::DeleteProjectPreflight>, Response> {
+    tokio::task::spawn_blocking(move || {
+        let mgr = WorkspaceManager::open(home)
+            .map_err(|e| workspace_error_response(WorkspaceError::from(e)))?;
+        mgr.project_delete_preflight(&id).map(Json).map_err(workspace_error_response)
+    })
+    .await
+    .map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
+}
+
 pub(crate) async fn delete_project(
     State(home): State<AetherHome>,
     AxumPath(id): AxumPath<String>,
@@ -955,7 +971,7 @@ pub(crate) async fn delete_project(
     tokio::task::spawn_blocking(move || {
         let mgr = WorkspaceManager::open(home)
             .map_err(|e| workspace_error_response(WorkspaceError::from(e)))?;
-        mgr.project_delete(&id, delete_workspaces, force)
+        mgr.project_delete_checked(&id, delete_workspaces, force, query.confirm.as_deref())
             .map(Json)
             .map_err(workspace_error_response)
     })

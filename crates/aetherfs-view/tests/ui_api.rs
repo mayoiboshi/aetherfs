@@ -1778,6 +1778,18 @@ async fn test_14_delete_workspace_and_project_endpoints() {
     let child_root = PathBuf::from(sp.json()["spawn"]["paths"]["root"].as_str().unwrap());
     fs::write(child_root.join("work/hello.txt"), b"dirty child change\n").unwrap();
 
+    let scope = format!("/api/projects/{pid2}/delete-preflight");
+    let pre = bearer_get(srv.addr,&scope,&srv.token).await.json();
+    assert_eq!(pre["requires_force"],true);
+    assert_eq!(pre["workspaces"][0]["ws_id"],child_ws);
+    assert_eq!(pre["workspaces"][0]["risks"][0]["path"],"hello.txt");
+    fs::write(child_root.join("work/hello.txt"),b"updated after preview\n").unwrap();
+    let stale = bearer_delete(srv.addr,&format!("/api/projects/{pid2}?delete_workspaces=1&force=true&confirm={}",
+        pre["confirmation"].as_str().unwrap()),&srv.token).await;
+    assert_eq!(stale.status,409);
+    assert_eq!(stale.json()["code"],"DELETE_PREFLIGHT_STALE");
+    assert!(child_root.is_dir());
+
     let cascade_refused = bearer_delete(
         srv.addr,
         &format!("/api/projects/{pid2}?delete_workspaces=true"),
@@ -1851,6 +1863,8 @@ async fn test_15_delete_preflight_and_cas_space_fields() {
     assert_eq!(clean["source_untouched"], true);
     assert_eq!(clean["snapshot_count"], 0);
     assert_eq!(clean["will_delete_snapshots"], false);
+    assert_eq!(clean["confirmation"].as_str().unwrap().len(),64);
+    assert_eq!(clean["ignored_file_total"],0);
     assert_eq!(clean["will_delete_deliveries"], false);
     assert_eq!(clean["unsaved_file_total"], 0);
     assert!(clean["unsaved_files"].as_array().unwrap().is_empty());
@@ -1861,6 +1875,12 @@ async fn test_15_delete_preflight_and_cas_space_fields() {
     mgr.checkpoint(&clean_id, Some("preflight snap".to_string())).unwrap();
     fs::write(clean_work.join("hello.txt"), b"modified after checkpoint\n").unwrap();
 
+    let stale = bearer_delete(srv.addr,
+        &format!("/api/workspaces/{clean_id}?force=true&confirm={}",clean["confirmation"].as_str().unwrap()),
+        &srv.token).await;
+    assert_eq!(stale.status,409);
+    assert_eq!(stale.json()["code"],"DELETE_PREFLIGHT_STALE");
+    assert!(clean_work.join("draft note.txt").exists());
     let dirty_res = bearer_get(
         srv.addr,
         &format!("/api/workspaces/{clean_id}/delete-preflight"),

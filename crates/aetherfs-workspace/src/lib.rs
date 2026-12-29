@@ -67,7 +67,7 @@ pub use types::{
     DiffFileChange, DiffHunk, DiffKind, DiffReport, DetectedGitRepo, EnvMountSpec, InheritedChange,
     PublishRequest, RepoApplySummary, RollbackResult, SpawnRequest, SpawnResult, SpawnSource,
     SnapshotMeta, TreeUsageSummary, WorkspaceDetail, WorkspacePaths,
-    DeleteWorkspacePreflight, DeleteWorkspaceResult, DeleteProjectResult, RetentionRisk,
+    DeleteProjectPreflight, DeleteWorkspacePreflight, DeleteWorkspaceResult, DeleteProjectResult, RetentionRisk,
 };
 
 #[cfg(test)]

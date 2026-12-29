@@ -1,18 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 use aetherfs_apfs::{fsync_dir, remove_tree_force, try_operation_lock};
 use aetherfs_cas::{JournalEntry, JournalOp, JournalPhase};
 
-use crate::retention::{check_refs, RepoImport};
 use crate::RetentionRisk;
 use crate::git_util::{discover_git_repos, random_hex, safe_join_rel};
 use crate::project::normalize_repo_rel_path;
+use crate::retention::{RepoImport, check_refs};
 use crate::types::{
-    DeleteProjectResult, DeleteWorkspacePreflight, DeleteWorkspaceResult,
+    DeleteProjectPreflight, DeleteProjectResult, DeleteWorkspacePreflight, DeleteWorkspaceResult,
 };
 use crate::{WorkspaceError, WorkspaceManager};
 
@@ -28,6 +28,18 @@ struct ImportBaseline {
     files: BTreeMap<String, String>,
     // Immutable dependency entries are already stored once in env_manifests.
     mount: Option<(String, String)>,
+}
+
+fn confirm_current(expected: Option<&str>, actual: &str) -> Result<(), WorkspaceError> {
+    if expected.is_some_and(|token| token != actual) {
+        return Err(WorkspaceError::PolicyRefusal {
+            code: "DELETE_PREFLIGHT_STALE",
+            message: "The reviewed contents or list of workspaces has changed".into(),
+            recovery: "Review a new deletion preview and confirm its exact scope".into(),
+            next_command: None,
+        });
+    }
+    Ok(())
 }
 
 fn workspace_busy_error(ws_id: &str) -> WorkspaceError {
@@ -173,9 +185,14 @@ impl WorkspaceManager {
                     let mut repositories = BTreeMap::new();
                     for repo in self.store.db().list_workspace_repos(id)? {
                         let dir = safe_join_rel(&work, &repo.rel_path)?;
-                        repositories.insert(repo.rel_path.clone(), RepoImport::capture(&dir, &repo)?);
+                        repositories
+                            .insert(repo.rel_path.clone(), RepoImport::capture(&dir, &repo)?);
                     }
-                    Some(serde_json::to_string(&ImportBaseline { files, mount, repositories })?)
+                    Some(serde_json::to_string(&ImportBaseline {
+                        files,
+                        mount,
+                        repositories,
+                    })?)
                 }
                 Err(_) => None,
             }
@@ -197,13 +214,19 @@ impl WorkspaceManager {
     }
 
     pub(crate) fn record_added_repo(
-        &self, repo: &aetherfs_cas::WorkspaceRepoRecord, dir: &Path,
+        &self,
+        repo: &aetherfs_cas::WorkspaceRepoRecord,
+        dir: &Path,
     ) -> Result<(), WorkspaceError> {
         let db = self.store.db();
-        let Some(old) = db.workspace_baseline(&repo.ws_id)? else { return Ok(()); };
+        let Some(old) = db.workspace_baseline(&repo.ws_id)? else {
+            return Ok(());
+        };
         let mut baseline: ImportBaseline = serde_json::from_str(&old)?;
         // Never refresh another repository or the ordinary files to today's state.
-        baseline.repositories.insert(repo.rel_path.clone(), RepoImport::capture(dir,repo)?);
+        baseline
+            .repositories
+            .insert(repo.rel_path.clone(), RepoImport::capture(dir, repo)?);
         db.replace_import_manifest(&repo.ws_id, &old, &serde_json::to_string(&baseline)?)?;
         Ok(())
     }
@@ -228,8 +251,12 @@ impl WorkspaceManager {
         }
         let mut live = self.ordinary_files(id, None)?;
         for a in self.store.db().workspace_assets(id)? {
-            let path = format!("inputs/{}",a.name);
-            if fs::read_link(self.workspace_paths(id)?.work.join(&path)).ok().as_ref()==Some(&self.asset_path(&a)?) {
+            let path = format!("inputs/{}", a.name);
+            if fs::read_link(self.workspace_paths(id)?.work.join(&path))
+                .ok()
+                .as_ref()
+                == Some(&self.asset_path(&a)?)
+            {
                 live.remove(&path);
             }
         }
@@ -237,8 +264,11 @@ impl WorkspaceManager {
         for (name, sig) in live {
             let prior = old.remove(&name);
             if prior.as_ref() != Some(&sig) {
-                if prior.is_none() && let Some(sub) = name.strip_prefix("artifacts/")
-                    && sig.starts_with("file:") && exports.contains(sub, sig.rsplit(':').next().unwrap_or_default()) {
+                if prior.is_none()
+                    && let Some(sub) = name.strip_prefix("artifacts/")
+                    && sig.starts_with("file:")
+                    && exports.contains(sub, sig.rsplit(':').next().unwrap_or_default())
+                {
                     continue;
                 }
                 changes.push(name);
@@ -252,24 +282,39 @@ impl WorkspaceManager {
         &self,
         ws_id: &str,
     ) -> Result<DeleteWorkspacePreflight, WorkspaceError> {
+        let _maintenance = self.home().maintenance_guard(false)?;
         self.deletion_check(ws_id, false)
     }
 
-    fn deletion_check(&self, ws_id: &str, locked: bool) -> Result<DeleteWorkspacePreflight, WorkspaceError> {
+    fn deletion_check(
+        &self,
+        ws_id: &str,
+        locked: bool,
+    ) -> Result<DeleteWorkspacePreflight, WorkspaceError> {
         let ws = self.get_workspace(ws_id)?;
         let paths = self.workspace_paths(ws_id)?;
         let lock_file = self.home().workspaces_dir().join(format!(".{ws_id}.lock"));
 
         let mut busy = false;
+        let mut _lease = None;
         if !locked && paths.root.is_dir() {
             match try_operation_lock(&lock_file, true) {
-                Ok(lock) => drop(lock),
+                Ok(lock) => _lease = Some(lock),
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => busy = true,
                 Err(err) => return Err(WorkspaceError::Io(err)),
             }
         }
 
         let mut risks = Vec::new();
+        let mut fingerprint = blake3::Hasher::new();
+        fingerprint.update(&serde_json::to_vec(&ws)?);
+        if let Ok(meta) = paths.root.symlink_metadata() {
+            use std::os::unix::fs::MetadataExt;
+            fingerprint
+                .update(&meta.dev().to_le_bytes())
+                .update(&meta.ino().to_le_bytes());
+        }
+        let removes_scratch = self.managed_scratch(ws_id, &paths.work)?;
         let mut dirty_repos = Vec::new();
         let mut unsaved_files = Vec::new();
         let mut unsaved_file_total = 0usize;
@@ -282,17 +327,31 @@ impl WorkspaceManager {
         if ws.state == "active" && paths.work.symlink_metadata().is_ok_and(|m| m.is_dir()) {
             let exports = self.verified_exports(ws_id)?;
             let mounts = match self.check_live_assets(ws_id) {
-                Ok(assets) => assets.into_iter().map(|a| format!("inputs/{}",a.name)).collect(),
+                Ok(assets) => assets
+                    .into_iter()
+                    .map(|a| format!("inputs/{}", a.name))
+                    .collect(),
                 Err(_) => {
-                    risks.push(RetentionRisk::local("unverified_mount",None,"inputs","verify_files"));
+                    risks.push(RetentionRisk::local(
+                        "unverified_mount",
+                        None,
+                        "inputs",
+                        "verify_files",
+                    ));
                     BTreeSet::new()
                 }
             };
-            let changes = self.ordinary_changes(ws_id,&exports)
+            let changes = self
+                .ordinary_changes(ws_id, &exports)
                 .unwrap_or_else(|e| vec![format!("[cannot verify files: {e}]")]);
             unsaved_file_total += changes.len();
             for path in changes.iter().take(PREFLIGHT_FILE_LIMIT) {
-                risks.push(RetentionRisk::local("ordinary_file",None,path,"preserve_changes"));
+                risks.push(RetentionRisk::local(
+                    "ordinary_file",
+                    None,
+                    path,
+                    "preserve_changes",
+                ));
             }
             unsaved_files.extend(changes.into_iter().take(PREFLIGHT_FILE_LIMIT));
             let bound = self.store.db().list_workspace_repos(&ws.ws_id)?;
@@ -323,29 +382,59 @@ impl WorkspaceManager {
                 }
             }
 
-            let baseline = self.store.db().workspace_baseline(ws_id)?
+            let baseline = self
+                .store
+                .db()
+                .workspace_baseline(ws_id)?
                 .and_then(|s| serde_json::from_str::<ImportBaseline>(&s).ok());
             let mut dirty_repo_set = BTreeSet::new();
 
             for (rel, base_commit) in &repos {
                 let repo_dir = safe_join_rel(&paths.work, rel)?;
-                if !repo_dir.join(".git").symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                if !repo_dir
+                    .join(".git")
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_dir())
+                {
                     dirty_repo_set.insert(format!("{rel} (missing repository)"));
-                    risks.push(RetentionRisk::local("unverifiable_git",Some(rel),".git","verify_repository"));
+                    risks.push(RetentionRisk::local(
+                        "unverifiable_git",
+                        Some(rel),
+                        ".git",
+                        "verify_repository",
+                    ));
                     continue;
                 }
-                let label = if rel == "." { "root repo" } else { rel.as_str() };
+                let label = if rel == "." {
+                    "root repo"
+                } else {
+                    rel.as_str()
+                };
 
                 let imported = baseline.as_ref().and_then(|b| b.repositories.get(rel));
                 let binding = bound.iter().find(|r| &r.rel_path == rel);
-                let files = self.inspect_repo_files(&paths.work,rel,binding.and_then(|b|b.env_id.as_deref()),&mounts,&exports)
-                    .unwrap_or_else(|_| vec![RetentionRisk::local("unverifiable_git",Some(rel),
-                        ".git","verify_repository")]);
+                let files = self
+                    .inspect_repo_files(
+                        &paths.work,
+                        rel,
+                        binding.and_then(|b| b.env_id.as_deref()),
+                        &mounts,
+                        &exports,
+                    )
+                    .unwrap_or_else(|_| {
+                        vec![RetentionRisk::local(
+                            "unverifiable_git",
+                            Some(rel),
+                            ".git",
+                            "verify_repository",
+                        )]
+                    });
                 for risk in files {
                     dirty_repo_set.insert(label.to_owned());
                     if risk.kind == "ignored_file" {
                         ignored_file_total += 1;
-                        ignored_bytes = ignored_bytes.saturating_add(risk.bytes.unwrap_or_default());
+                        ignored_bytes =
+                            ignored_bytes.saturating_add(risk.bytes.unwrap_or_default());
                         if ignored_files.len() < PREFLIGHT_FILE_LIMIT {
                             ignored_files.push(risk.path.clone());
                             risks.push(risk);
@@ -358,9 +447,22 @@ impl WorkspaceManager {
                         }
                     }
                 }
-                let issues = check_refs(&repo_dir, rel, base_commit, imported, binding, self.home().root())
-                    .unwrap_or_else(|_| vec![RetentionRisk::local("unverifiable_git",Some(rel),
-                        ".git","verify_repository")]);
+                let issues = check_refs(
+                    &repo_dir,
+                    rel,
+                    base_commit,
+                    imported,
+                    binding,
+                    self.home().root(),
+                )
+                .unwrap_or_else(|_| {
+                    vec![RetentionRisk::local(
+                        "unverifiable_git",
+                        Some(rel),
+                        ".git",
+                        "verify_repository",
+                    )]
+                });
                 for risk in issues {
                     unfrozen_commits.push(format!("{label} · {}", risk.path));
                     dirty_repo_set.insert(label.to_string());
@@ -369,29 +471,70 @@ impl WorkspaceManager {
             }
             dirty_repos = dirty_repo_set.into_iter().collect();
 
-            self.check_outputs(&ws.ws_id, &paths, &exports, &mut unpublished_files, &mut risks)
-                .unwrap_or_else(|_| risks.push(RetentionRisk::local("unverified_output",None,"outputs","verify_files")));
-            if self.check_local_history(&ws, baseline.as_ref(), &exports, &mut risks).is_err() {
-                risks.push(RetentionRisk::local("unverified_history",None,"snapshots","review_history"));
+            self.check_outputs(
+                &ws.ws_id,
+                &paths,
+                &exports,
+                &mut unpublished_files,
+                &mut risks,
+            )
+            .unwrap_or_else(|_| {
+                risks.push(RetentionRisk::local(
+                    "unverified_output",
+                    None,
+                    "outputs",
+                    "verify_files",
+                ))
+            });
+            match self.live_entries(ws_id) {
+                Ok(live) => {
+                    // Bind every reviewed byte, including ignored paths beyond the sample limit.
+                    for entry in &live {
+                        fingerprint.update(&serde_json::to_vec(entry)?);
+                    }
+                    if self
+                        .check_local_history(&ws, &live, baseline.as_ref(), &exports, &mut risks)
+                        .is_err()
+                    {
+                        risks.push(RetentionRisk::local(
+                            "unverified_history",
+                            None,
+                            "snapshots",
+                            "review_history",
+                        ));
+                    }
+                }
+                Err(e) => {
+                    if e.error_code() == "GIT_BUSY" {
+                        busy = true;
+                    }
+                    risks.push(RetentionRisk::local(
+                        "unverified_files",
+                        None,
+                        "work",
+                        "verify_files",
+                    ));
+                }
             }
         } else {
-            risks.push(RetentionRisk::local("unavailable_workspace",None,"work","verify_files"));
+            risks.push(RetentionRisk::local(
+                "unavailable_workspace",
+                None,
+                "work",
+                "verify_files",
+            ));
             unsaved_files.push("[offline or missing workspace, verify its contents first]".into());
             unsaved_file_total += 1;
         }
 
-        let snapshot_count = self
-            .store
-            .db()
-            .list_snapshots_for_workspace(ws_id)?
-            .len();
-        let delivery_count = self
-            .store
-            .db()
-            .list_delivery_ids_for_workspace(ws_id)?
-            .len();
+        let snapshots = self.store.db().list_snapshots_for_workspace(ws_id)?;
+        let deliveries = self.store.db().list_deliveries(Some(ws_id))?;
+        let snapshot_count = snapshots.len();
+        let delivery_count = deliveries.len();
+        fingerprint.update(&serde_json::to_vec(&(snapshots, deliveries))?);
 
-        let has_unsaved = !risks.is_empty() || !dirty_repos.is_empty()
+        let has_unsaved = !risks.is_empty()
+            || !dirty_repos.is_empty()
             || !unsaved_files.is_empty()
             || !unfrozen_commits.is_empty()
             || !unpublished_files.is_empty();
@@ -408,7 +551,9 @@ impl WorkspaceManager {
             Some(ws.origin_path.clone())
         };
 
-        Ok(DeleteWorkspacePreflight {
+        let mut check = DeleteWorkspacePreflight {
+            confirmation: String::new(),
+            removes_scratch,
             risks,
             ignored_file_total,
             ignored_bytes,
@@ -431,15 +576,24 @@ impl WorkspaceManager {
             snapshot_count,
             delivery_count,
             source_untouched: true,
-        })
+        };
+        fingerprint.update(&serde_json::to_vec(&check)?);
+        check.confirmation = fingerprint.finalize().to_hex().to_string();
+        Ok(check)
     }
 
-    fn require_clean(&self, id: &str) -> Result<(), WorkspaceError> {
-        let check = self.deletion_check(id, true)?;
-        if check.can_delete_directly {
+    fn require_clean(check: &DeleteWorkspacePreflight, force: bool) -> Result<(), WorkspaceError> {
+        let id = &check.ws_id;
+        if check.busy {
+            return Err(workspace_busy_error(id));
+        }
+        if force || check.can_delete_directly {
             return Ok(());
         }
-        let reasons: Vec<_> = check.risks.iter().map(|r| &r.path)
+        let reasons: Vec<_> = check
+            .risks
+            .iter()
+            .map(|r| &r.path)
             .chain(&check.unsaved_files)
             .chain(&check.dirty_repos)
             .chain(&check.unfrozen_commits)
@@ -477,10 +631,19 @@ impl WorkspaceManager {
         ws_id: &str,
         force: bool,
     ) -> Result<DeleteWorkspaceResult, WorkspaceError> {
+        self.workspace_delete_checked(ws_id, force, None)
+    }
+
+    pub fn workspace_delete_checked(
+        &self,
+        ws_id: &str,
+        force: bool,
+        expected: Option<&str>,
+    ) -> Result<DeleteWorkspaceResult, WorkspaceError> {
         let _guard = self.delete_guard(ws_id)?;
-        if !force {
-            self.require_clean(ws_id)?;
-        }
+        let check = self.deletion_check(ws_id, true)?;
+        confirm_current(expected, &check.confirmation)?;
+        Self::require_clean(&check, force)?;
         self.delete_locked(ws_id)
     }
 
@@ -518,7 +681,9 @@ impl WorkspaceManager {
         if let Err(err) = db.delete_workspace_recorded(ws_id, Some(&op_id))
             && !db.deletion_committed(ws_id, &op_id)?
         {
-            if moved { fs::rename(&q_path, &paths.root)?; }
+            if moved {
+                fs::rename(&q_path, &paths.root)?;
+            }
             journal.phase = JournalPhase::RolledBack;
             journals.write(&mut journal)?;
             return Err(err.into());
@@ -572,6 +737,55 @@ impl WorkspaceManager {
         delete_workspaces: bool,
         force: bool,
     ) -> Result<DeleteProjectResult, WorkspaceError> {
+        self.project_delete_checked(project_id, delete_workspaces, force, None)
+    }
+
+    pub fn project_delete_preflight(
+        &self,
+        id: &str,
+    ) -> Result<DeleteProjectPreflight, WorkspaceError> {
+        let _maintenance = self.home().maintenance_guard(false)?;
+        let detail = self.project_show(id)?;
+        self.project_check(&detail, false)
+    }
+
+    fn project_check(
+        &self,
+        detail: &crate::ProjectDetail,
+        locked: bool,
+    ) -> Result<DeleteProjectPreflight, WorkspaceError> {
+        let mut ids: Vec<_> = detail.workspaces.iter().map(|w| &w.ws_id).collect();
+        ids.sort();
+        let workspaces = ids
+            .into_iter()
+            .map(|id| self.deletion_check(id, locked))
+            .collect::<Result<Vec<_>, _>>()?;
+        let busy = workspaces.iter().any(|w| w.busy);
+        let mut report = DeleteProjectPreflight {
+            project_id: detail.project.project_id.clone(),
+            name: detail.project.name.clone(),
+            asset_count: detail.assets.len(),
+            busy,
+            requires_force: !busy
+                && detail.assets.is_empty()
+                && workspaces.iter().any(|w| w.requires_force),
+            can_delete_directly: detail.assets.is_empty()
+                && workspaces.iter().all(|w| w.can_delete_directly),
+            workspaces,
+            confirmation: String::new(),
+        };
+        report.confirmation =
+            aetherfs_cas::hash_bytes(&serde_json::to_vec(&(&detail.project, &report))?);
+        Ok(report)
+    }
+
+    pub fn project_delete_checked(
+        &self,
+        project_id: &str,
+        delete_workspaces: bool,
+        force: bool,
+        expected: Option<&str>,
+    ) -> Result<DeleteProjectResult, WorkspaceError> {
         let _library = self.asset_lock(project_id)?;
         let detail = self.project_show(project_id)?;
         if !self.store.db().project_assets(project_id)?.is_empty() {
@@ -593,10 +807,10 @@ impl WorkspaceManager {
                 .iter()
                 .map(|id| self.delete_guard(id))
                 .collect::<Result<Vec<_>, _>>()?;
-            if !force {
-                for id in &ids {
-                    self.require_clean(id)?;
-                }
+            let check = self.project_check(&detail, true)?;
+            confirm_current(expected, &check.confirmation)?;
+            for w in &check.workspaces {
+                Self::require_clean(w, force)?;
             }
             for id in ids {
                 self.delete_locked(id)?;

@@ -172,6 +172,7 @@ fn build_router(home: AetherHome, token: String) -> Router {
             "/projects/{id}",
             get(handlers::project_detail).delete(handlers::delete_project),
         )
+        .route("/projects/{id}/delete-preflight", get(handlers::project_delete_preflight))
         .route("/projects/{id}/repos", post(handlers::project_add_repo))
         .route("/workspaces/{id}/repos", post(handlers::workspace_add_repo))
         .route("/workspaces/{id}/move", post(handlers::move_workspace))

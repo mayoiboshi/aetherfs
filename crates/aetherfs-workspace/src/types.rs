@@ -93,6 +93,10 @@ pub struct RetentionRisk {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeleteWorkspacePreflight {
     #[serde(default)]
+    pub confirmation: String,
+    #[serde(default)]
+    pub removes_scratch: bool,
+    #[serde(default)]
     pub risks: Vec<RetentionRisk>,
     #[serde(default)]
     pub ignored_file_total: usize,
@@ -118,6 +122,18 @@ pub struct DeleteWorkspacePreflight {
     pub will_delete_snapshots: bool,
     pub will_delete_deliveries: bool,
     pub source_untouched: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeleteProjectPreflight {
+    pub project_id: String,
+    pub name: String,
+    pub workspaces: Vec<DeleteWorkspacePreflight>,
+    pub asset_count: usize,
+    pub busy: bool,
+    pub requires_force: bool,
+    pub can_delete_directly: bool,
+    pub confirmation: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

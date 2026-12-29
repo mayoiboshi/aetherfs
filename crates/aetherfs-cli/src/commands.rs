@@ -28,6 +28,21 @@ use crate::cli::{
 };
 use crate::output::CommandOutput;
 
+fn removal_summary(check:&aetherfs_workspace::DeleteWorkspacePreflight) -> String {
+    let mut text = format!("{} · {} · {} snapshots, {} deliveries will be removed\n",
+        check.ws_id,check.blocked_reason.as_deref().unwrap_or("ready"),check.snapshot_count,check.delivery_count);
+    if check.ignored_file_total > 0 {
+        text.push_str(&format!("  Ignored: {} files, {} logical bytes (showing {})\n",
+            check.ignored_file_total,check.ignored_bytes,check.ignored_files.len()));
+    }
+    for reason in &check.risks {
+        text.push_str(&format!("  {} · {} · {} · {}\n", reason.repo.as_deref().unwrap_or("."),
+            reason.kind,reason.path,reason.action));
+    }
+    if check.removes_scratch { text.push_str("  Managed scratch/ is excluded from checkpoints and will also be removed.\n"); }
+    text
+}
+
 pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
     #[cfg(feature = "dev-instance")]
     let cli = development_config(cli)?;
@@ -116,19 +131,10 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
         Command::Remove(args) => {
             if args.dry_run {
                 let check = mgr.workspace_delete_preflight(&args.ws)?;
-                let mut text = format!("{} · {} · {} snapshots, {} deliveries will be removed\n",
-                    check.ws_id,check.blocked_reason.as_deref().unwrap_or("ready"),check.snapshot_count,check.delivery_count);
-                if check.ignored_file_total > 0 {
-                    text.push_str(&format!("  Ignored: {} files, {} logical bytes (showing {})\n",
-                        check.ignored_file_total,check.ignored_bytes,check.ignored_files.len()));
-                }
-                for reason in &check.risks {
-                    text.push_str(&format!("  {} · {} · {} · {}\n", reason.repo.as_deref().unwrap_or("."),
-                        reason.kind,reason.path,reason.action));
-                }
+                let text = format!("{}Preview: {}\n",removal_summary(&check),check.confirmation);
                 return Ok(CommandOutput::ok(json!(check), text));
             }
-            let res = mgr.workspace_delete(&args.ws, args.force)?;
+            let res = mgr.workspace_delete_checked(&args.ws, args.force, args.confirm.as_deref())?;
             let human = format!(
                 "Workspace {} ({}) deleted (removed_dir: {}, views removed: {}, deliveries removed: {}). Original repositories are untouched.\n",
                 res.ws_id, res.name, res.removed_dir, res.removed_views, res.removed_deliveries
@@ -250,10 +256,21 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                 Ok(CommandOutput::ok(serde_json::to_value(result)?, human))
             }
             ProjectCommand::Delete(del) => {
-                let res = mgr.project_delete(
-                    &del.project_id,
-                    del.delete_workspaces,
-                    del.force,
+                if del.dry_run {
+                    let check = mgr.project_delete_preflight(&del.project_id)?;
+                    let mut text=format!("{} · {} · {} shared assets\n",check.name,check.project_id,check.asset_count);
+                    if del.delete_workspaces {
+                        for w in &check.workspaces { text.push_str(&removal_summary(w)); }
+                        text.push_str(&format!("Preview: {}\n",check.confirmation));
+                    } else {
+                        text.push_str(&format!("Only remove the grouping. Keep {} workspaces.\n",check.workspaces.len()));
+                    }
+                    let mut result = json!(check);
+                    result["delete_workspaces"] = json!(del.delete_workspaces);
+                    return Ok(CommandOutput::ok(result, text));
+                }
+                let res = mgr.project_delete_checked(
+                    &del.project_id, del.delete_workspaces, del.force, del.confirm.as_deref()
                 )?;
                 let human = format!(
                     "Project {} ({}) deleted (workspaces deleted: {}, workspaces detached: {}). Original repositories are untouched.\n",

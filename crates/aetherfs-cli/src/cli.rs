@@ -262,6 +262,10 @@ pub struct RemoveArgs {
     #[arg(long)]
     pub dry_run: bool,
 
+    /// Require the exact contents reviewed by --dry-run.
+    #[arg(long, conflicts_with="dry_run", value_name="PREVIEW")]
+    pub confirm: Option<String>,
+
     /// Delete even if the workspace has unsaved changes.
     #[arg(long)]
     pub force: bool,
@@ -275,6 +279,14 @@ pub struct ProjectDeleteArgs {
     /// Also delete all workspaces belonging to this project.
     #[arg(long = "delete-workspaces")]
     pub delete_workspaces: bool,
+
+    /// Show child workspaces and retention risks without deleting anything.
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Require the exact membership and contents reviewed by --dry-run.
+    #[arg(long, requires="delete_workspaces", conflicts_with="dry_run", value_name="PREVIEW")]
+    pub confirm: Option<String>,
 
     /// Delete workspaces even if they have unsaved changes.
     #[arg(long)]
