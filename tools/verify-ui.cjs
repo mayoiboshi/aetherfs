@@ -319,12 +319,14 @@ async function main() {
     for (const [fromId,toId,started] of [[afsProject,orchard,false],[orchard,afsProject,true]]) {
       // Read both rectangles in a single layout pass. WebKit can discard a
       // handle between two separate boundingBox calls when a response arrives.
-      await title(fromId).scrollIntoViewIfNeeded()
-      const [from,to]=await page.evaluate(ids=>ids.map(id=>{
-        const el=document.querySelector('[data-project-toggle="'+id+'"]')
-        const {x,y,width,height}=el.getBoundingClientRect()
-        return {x,y,width,height}
-      }),[fromId,toId])
+      const [from,to]=await page.evaluate(ids=>{
+        const titles=ids.map(id=>document.querySelector('[data-project-toggle="'+id+'"]'))
+        titles[0].scrollIntoView({block:'nearest',behavior:'instant'})
+        return titles.map(el=>{
+          const {x,y,width,height}=el.getBoundingClientRect()
+          return {x,y,width,height}
+        })
+      },[fromId,toId])
       assert(from.width && from.height && to.width && to.height)
       // The icon at the leading edge is a separate pin button.
       const startX=from.x+from.width/2, startY=from.y+from.height/2
