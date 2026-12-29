@@ -185,6 +185,9 @@ function friendlyBranchLabel(br) {
 }
 function friendlySnapMessage(msg) {
   const raw = String(msg || "").trim();
+  if (raw.startsWith("Before rollback to snap-")) {
+    return L("回滚前保护点 · ", "Before rollback · ") + raw.slice("Before rollback to ".length);
+  }
   if (raw.startsWith("delivery: ")) {
     const rest = raw.slice("delivery: ".length);
     return L("定稿自动存档 · " + rest, "Final Delivery Auto-Save · " + rest);
@@ -3139,6 +3142,12 @@ document.addEventListener("click", async ev => {
     return;
   }
 
+  const restore=target.closest("[data-restore-snap],[data-undo-snap]");
+  if (restore) { openRollbackPreview(restore.dataset.restoreSnap || restore.dataset.undoSnap, !!restore.dataset.undoSnap); return; }
+  if (target.closest('[data-action="retry-rollback"]') && state.modal?.kind==="rollback") {
+    openRollbackPreview(state.modal.snapId,state.modal.undo); return;
+  }
+  if (target.closest('[data-action="confirm-rollback"]')) { confirmRollback(); return; }
   const matSnapBtn = target.closest("[data-mat-snap]");
   if (matSnapBtn) { await materializeSnapshot(matSnapBtn.dataset.matSnap, false); return; }
   const diffSnapBtn = target.closest("[data-diff-snap]");

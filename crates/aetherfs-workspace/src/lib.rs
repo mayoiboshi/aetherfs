@@ -30,6 +30,8 @@ pub mod remote;
 mod sandbox;
 mod scaffold;
 mod snapshot;
+mod rollback;
+pub use rollback::{RollbackPreview, RollbackReceipt};
 mod spawn;
 mod types;
 

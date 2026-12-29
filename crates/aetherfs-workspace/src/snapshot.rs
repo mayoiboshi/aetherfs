@@ -16,10 +16,10 @@ use aetherfs_cas::{
 
 use crate::WorkspaceError;
 use crate::WorkspaceManager;
-use crate::git_util::{now_rfc3339, random_hex, run_git, safe_join_rel, validate_component};
+use crate::git_util::{now_rfc3339, random_hex, safe_join_rel, validate_component};
 use crate::health::dir_has_external_entries;
 use crate::types::{
-    CheckpointResult, DehydrateResult, RollbackResult, SpawnResult,
+    CheckpointResult, DehydrateResult, SpawnResult,
 };
 
 impl WorkspaceManager {
@@ -45,6 +45,16 @@ impl WorkspaceManager {
         &self,
         ws_id: &str,
         message: Option<String>,
+        check: impl FnOnce(&[SnapshotEntry], &[SnapshotEntry], Option<&str>) -> Result<(), WorkspaceError>,
+    ) -> Result<CheckpointResult, WorkspaceError> {
+        self.capture_checkpoint(ws_id, message, None, check)
+    }
+
+    pub(crate) fn capture_checkpoint(
+        &self,
+        ws_id: &str,
+        message: Option<String>,
+        detached_id: Option<&str>,
         check: impl FnOnce(&[SnapshotEntry], &[SnapshotEntry], Option<&str>) -> Result<(), WorkspaceError>,
     ) -> Result<CheckpointResult, WorkspaceError> {
         // A run session may stay active, but each new checkpoint must observe its predecessor.
@@ -117,7 +127,7 @@ impl WorkspaceManager {
             && parent_hashes.get(&(e.scope.clone(), e.rel_path.clone())) == Some(&e.blob_hash)
         ).count();
 
-        let snap_id = format!("snap-{}", random_hex(6));
+        let snap_id = detached_id.map(str::to_owned).unwrap_or_else(|| format!("snap-{}", random_hex(6)));
         for e in entries.iter_mut().chain(&mut git) {
             e.snap_id = snap_id.clone();
         }
@@ -158,9 +168,9 @@ impl WorkspaceManager {
         let tx = db.snapshot_transaction()?;
         let write_start = std::time::Instant::now();
         db.insert_staged_blobs(pending.into_values())?;
-        db.commit_manifest(tx, &snap_rec, &entries, &git, Some(skip_scratch), owner)?;
+        db.commit_manifest_with_head(tx, &snap_rec, &entries, &git, Some(skip_scratch), owner, detached_id.is_none())?;
         let write_lock_us = write_start.elapsed().as_micros() as u64;
-        self.refresh_index_md(ws_id)?;
+        if detached_id.is_none() { self.refresh_index_md(ws_id)?; }
 
         Ok(CheckpointResult {
             snapshot: snap_rec,
@@ -170,170 +180,6 @@ impl WorkspaceManager {
             write_lock_us,
             reused_blobs,
             new_blobs,
-        })
-    }
-
-    /// Restores `work/` and `outputs/` from `target_snap_id` with journaled atomic root swap.
-    pub fn rollback(
-        &self,
-        ws_id: &str,
-        target_snap_id: &str,
-    ) -> Result<RollbackResult, WorkspaceError> {
-        let _lease = self.workspace_guard(ws_id, true)?;
-        let ws = self.get_workspace(ws_id)?;
-        if ws.state == "removed" {
-            return Err(WorkspaceError::PolicyRefusal {
-                code: "WORKSPACE_DEHYDRATED",
-                message: "cannot rollback a removed workspace".into(),
-                recovery: "Spawn a new workspace instead".into(),
-                next_command: Some("afs spawn".into()),
-            });
-        }
-        let snap = self.store.db().get_snapshot(target_snap_id)?.ok_or_else(|| {
-            WorkspaceError::NotFound(format!("snapshot `{target_snap_id}` not found"))
-        })?;
-        if snap.ws_id != ws_id {
-            return Err(WorkspaceError::UsageError(format!(
-                "snapshot {target_snap_id} belongs to workspace {}, not {ws_id}",
-                snap.ws_id
-            )));
-        }
-
-        let paths = self.workspace_paths(ws_id)?;
-        let home = self.store.home();
-        if ws.state == "dehydrated" &&
-            (dir_has_external_entries(&paths.work) || dir_has_external_entries(&paths.outputs)) {
-            return Err(WorkspaceError::PolicyRefusal {
-                code: "EXTERNAL_FILES_DETECTED",
-                message: "external files appeared in the dehydrated workspace".into(),
-                recovery: "Inspect and move the external files before rollback".into(),
-                next_command: None,
-            });
-        }
-        if self.store.db().snapshot_scratch_policy(target_snap_id)?.is_none()
-            && paths.work.join("scratch").symlink_metadata().is_ok()
-            && !self.managed_scratch(ws_id, &paths.work)?
-            && self.store.db().has_snapshot_git(target_snap_id)?
-        {
-            return Err(WorkspaceError::PolicyRefusal {
-                code: "LEGACY_SCRATCH_UNKNOWN",
-                message: "the old snapshot cannot prove it captured the current scratch path".into(),
-                recovery: "Preserve scratch separately and inspect the old snapshot in a fork".into(),
-                next_command: None,
-            });
-        }
-        let op_id = format!("rb-{}", random_hex(6));
-        let staging_root = home.tmp_dir().join(format!("rollback-{op_id}"));
-        let q_path = home.quarantine_dir().join(&op_id);
-        let journals = self.store.journals()?;
-
-        let mut journal = JournalEntry::new(JournalOp::Rollback, format!("rollback-{op_id}"));
-        journal.target_path = Some(paths.root.clone());
-        journal.db_table = Some("workspaces".into());
-        journal.db_row_id = Some(ws_id.into());
-        journal.detail = Some(target_snap_id.into());
-        journal.quarantine_path = Some(q_path.clone());
-        journal.temp_paths = vec![staging_root.clone()];
-        journals.write(&mut journal)?;
-
-        let mut scratch = None;
-        let build_staged = (|| -> Result<(), WorkspaceError> {
-            if staging_root.exists() {
-                remove_tree_force(&staging_root)?;
-            }
-            fs::create_dir_all(staging_root.join("work"))?;
-            fs::create_dir_all(staging_root.join("outputs"))?;
-            self.materialize_snapshot_entries(
-                target_snap_id,
-                &staging_root.join("work"),
-                &staging_root.join("outputs"),
-            )?;
-
-            for sidecar in [".aetherfs", ".agent-home"] {
-                let src = paths.root.join(sidecar);
-                if src.exists() {
-                    clone_path(&src, &staging_root.join(sidecar))?;
-                } else {
-                    fs::create_dir_all(staging_root.join(sidecar))?;
-                }
-            }
-            write_metadata_never_index(&staging_root)?;
-
-            fs::create_dir_all(staging_root.join("tmp"))?;
-            scratch = self.restore_scratch(target_snap_id, &staging_root.join("work"))?;
-
-            journal.phase = JournalPhase::Prepared;
-            journals.write(&mut journal)?;
-            Ok(())
-        })();
-
-        if let Err(e) = build_staged {
-            let _ = remove_tree_force(&staging_root);
-            journal.phase = JournalPhase::RolledBack;
-            let _ = journals.write(&mut journal);
-            return Err(e);
-        }
-
-        let previous_head = ws.head_snapshot_id.clone();
-        let entries_restored = self
-            .store
-            .db()
-            .list_snapshot_entries(target_snap_id, None)?
-            .len();
-
-        let mut moved_old_root = false;
-        let swap_result = (|| -> Result<(), WorkspaceError> {
-            if q_path.exists() {
-                remove_tree_force(&q_path)?;
-            }
-            if paths.root.exists() {
-                fs::rename(&paths.root, &q_path)?;
-                moved_old_root = true;
-            }
-            fs::rename(&staging_root, &paths.root)?;
-            fsync_dir(&home.workspaces_dir())?;
-            fsync_dir(&home.quarantine_dir())?;
-
-            let mut updated = ws.clone();
-            updated.head_snapshot_id = Some(target_snap_id.to_string());
-            updated.state = "active".to_string();
-            if ws.mode == "git" {
-                updated.current_branch = Some(run_git(&paths.work, &["rev-parse", "--abbrev-ref", "HEAD"])?);
-            }
-            updated.updated_at = now_rfc3339();
-            self.store.db().save_restored_workspace(&updated, scratch.as_deref(), Some(&journal.op_id))?;
-            Ok(())
-        })();
-
-        if let Err(e) = swap_result {
-            if moved_old_root && q_path.exists() {
-                if paths.root.exists() {
-                    fs::rename(&paths.root, &staging_root)?;
-                }
-                fs::rename(&q_path, &paths.root)?;
-                fsync_dir(&home.workspaces_dir())?;
-            }
-            let _ = remove_tree_force(&staging_root);
-            journal.phase = JournalPhase::RolledBack;
-            let _ = journals.write(&mut journal);
-            return Err(e);
-        }
-
-        journal.phase = JournalPhase::Committed;
-        journals.write(&mut journal)?;
-        if q_path.exists() {
-            remove_tree_force(&q_path)?;
-        }
-        fsync_dir(&home.quarantine_dir())?;
-        self.refresh_index_md(ws_id)?;
-        journal.phase = JournalPhase::Completed;
-        journals.write(&mut journal)?;
-
-        Ok(RollbackResult {
-            ws_id: ws_id.to_string(),
-            restored_snapshot_id: target_snap_id.to_string(),
-            previous_head_snapshot_id: previous_head,
-            entries_restored,
         })
     }
 
@@ -516,13 +362,7 @@ impl WorkspaceManager {
             let check = tempfile::Builder::new().prefix("verify-").tempdir_in(self.home().tmp_dir())?;
             let work = check.path().join("work");
             self.materialize_snapshot_entries(&final_snapshot_id, &work, &check.path().join("outputs"))?;
-            for item in self.git_entries(&final_snapshot_id)? {
-                let rel = Path::new(&item.rel_path);
-                if rel.ends_with(".git/HEAD") {
-                    let root = rel.parent().and_then(Path::parent).unwrap();
-                    run_git(&work.join(root), &["fsck", "--connectivity-only", "--no-dangling"])?;
-                }
-            }
+            self.verify_git_restore(&final_snapshot_id,&work)?;
         }
         self.finish_dehydrate(ws_id, &final_snapshot_id, reclaimed_logical_bytes)
     }

@@ -377,14 +377,38 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
             Ok(CommandOutput::ok(serde_json::to_value(&res)?, human))
         }
         Command::Rollback(args) => {
-            let res = mgr.rollback(&args.ws, &args.to)?;
-            let human = format!(
+            if args.history {
+                let receipts = mgr.rollback_history(&args.ws)?;
+                let mut text = String::new();
+                for entry in &receipts {
+                    text.push_str(&format!("{} · {:?} · {} · safety {}\n",entry.updated_at,entry.phase,
+                        entry.target_snapshot_id,entry.safety_snapshot_id.as_deref().unwrap_or("-")));
+                }
+                return Ok(CommandOutput::ok(json!({"ws_id":args.ws,"rollbacks":receipts}),text));
+            }
+            let target = args.to.as_deref().ok_or_else(|| WorkspaceError::UsageError("Provide --to or --history".into()))?;
+            if args.dry_run {
+                let p=mgr.rollback_preview(&args.ws,target)?;
+                let mut text=format!("{} → {} · {} changed paths\n",p.ws_id,target,p.files_total);
+                for (label,rows) in [("Paths",&p.files),("Git",&p.git_changes),("Staged",&p.staged),
+                        ("Untracked",&p.untracked),("Ignored",&p.ignored),("Excluded",&p.excluded)] {
+                    if !rows.is_empty(){text.push_str(&format!("  {label}: {}\n",rows.join(", ")));}
+                }
+                let protection=if p.needs_safety_snapshot {"create and verify"} else {p.safety_snapshot_id.as_deref().unwrap_or("unchanged")};
+                text.push_str(&format!("Safety checkpoint: {protection}\nPreview: {}\n",p.confirmation));
+                return Ok(CommandOutput::ok(json!(p),text));
+            }
+            let res = mgr.rollback_checked(&args.ws,target,args.confirm.as_deref())?;
+            let mut human = format!(
                 "Workspace {} rolled back to {}\n  previous_head: {}\n  entries_restored: {}\n",
                 res.ws_id,
                 res.restored_snapshot_id,
                 res.previous_head_snapshot_id.as_deref().unwrap_or("-"),
                 res.entries_restored
             );
+            if let Some(id)=&res.safety_snapshot_id {
+                human.push_str(&format!("  safety_snapshot: {id}\n  Restore: afs rollback --ws {} --to {id}\n",res.ws_id));
+            }
             Ok(CommandOutput::ok(serde_json::to_value(&res)?, human))
         }
         Command::Fork(args) => {

@@ -483,8 +483,20 @@ pub struct RollbackArgs {
     #[arg(long, value_name = "ID")]
     pub ws: String,
 
-    #[arg(long = "to", value_name = "SNAP_ID")]
-    pub to: String,
+    #[arg(long = "to", value_name = "SNAP_ID", required_unless_present = "history")]
+    pub to: Option<String>,
+
+    /// Show what will be replaced, without saving or restoring anything.
+    #[arg(long, conflicts_with_all = ["history", "confirm"])]
+    pub dry_run: bool,
+
+    /// Apply only the exact preview previously reviewed.
+    #[arg(long, value_name="PREVIEW", conflicts_with = "history")]
+    pub confirm: Option<String>,
+
+    /// List rollback receipts and their recovery checkpoints.
+    #[arg(long, conflicts_with = "to")]
+    pub history: bool,
 }
 
 #[derive(Debug, clap::Args)]

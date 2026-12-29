@@ -1547,6 +1547,38 @@ async fn parse_optional_body<T: serde::de::DeserializeOwned>(req: Request) -> Re
         .map_err(|e| error_response(StatusCode::BAD_REQUEST, "INVALID_JSON", e.to_string()))
 }
 
+pub(crate) async fn rollback_history(
+    State(home): State<AetherHome>, AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, Response> {
+    tokio::task::spawn_blocking(move || {
+        let mgr=WorkspaceManager::open(home).map_err(|e| workspace_error_response(e.into()))?;
+        let entries=mgr.rollback_history(&id).map_err(workspace_error_response)?;
+        Ok(Json(json!({"ws_id":id,"rollbacks":entries})))
+    }).await.map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
+}
+
+pub(crate) async fn rollback_preview(
+    State(home): State<AetherHome>, AxumPath((id, snap)): AxumPath<(String,String)>,
+) -> Result<Json<aetherfs_workspace::RollbackPreview>, Response> {
+    tokio::task::spawn_blocking(move || {
+        let mgr=WorkspaceManager::open(home).map_err(|e| workspace_error_response(e.into()))?;
+        mgr.rollback_preview(&id,&snap).map(Json).map_err(workspace_error_response)
+    }).await.map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RollbackBody { confirmation: String }
+
+pub(crate) async fn rollback_confirm(
+    State(home): State<AetherHome>, AxumPath((id, snap)): AxumPath<(String,String)>,
+    Json(body): Json<RollbackBody>,
+) -> Result<Json<aetherfs_workspace::RollbackResult>, Response> {
+    tokio::task::spawn_blocking(move || {
+        let mgr=WorkspaceManager::open(home).map_err(|e| workspace_error_response(e.into()))?;
+        mgr.rollback_checked(&id,&snap,Some(&body.confirmation)).map(Json).map_err(workspace_error_response)
+    }).await.map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
+}
+
 pub(crate) async fn materialize_snapshot(
     State(home): State<AetherHome>,
     AxumPath((id, snap_id)): AxumPath<(String, String)>,

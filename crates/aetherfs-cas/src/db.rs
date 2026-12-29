@@ -1521,7 +1521,7 @@ impl MetaDb {
         Ok(())
     }
 
-    pub(crate) fn rollback_committed(&self, ws_id: &str, op_id: &str) -> Result<bool, CasError> {
+    pub fn rollback_committed(&self, ws_id: &str, op_id: &str) -> Result<bool, CasError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM rollback_commits WHERE ws_id = ?1 AND op_id = ?2)",
             params![ws_id, op_id], |row| row.get(0),
@@ -1557,6 +1557,21 @@ impl MetaDb {
         git: &[SnapshotEntry],
         managed_scratch: Option<bool>,
         shared_parent: Option<&str>,
+    ) -> Result<(), CasError> {
+        self.commit_manifest_with_head(tx, rec, entries, git, managed_scratch, shared_parent, true)
+    }
+
+    /// Detached protection points are durable and GC roots, but an interrupted
+    /// rollback must never advance the original working head.
+    pub fn commit_manifest_with_head(
+        &self,
+        tx: rusqlite::Transaction<'_>,
+        rec: &SnapshotRecord,
+        entries: &[SnapshotEntry],
+        git: &[SnapshotEntry],
+        managed_scratch: Option<bool>,
+        shared_parent: Option<&str>,
+        advance_head: bool,
     ) -> Result<(), CasError> {
         tx.execute(
             "INSERT INTO snapshots (snap_id, ws_id, parent_snap_id, message, file_count, total_logical_bytes, created_at)
@@ -1612,12 +1627,14 @@ impl MetaDb {
                 params![rec.snap_id, serde_json::to_string(git)?],
             )?;
         }
-        let updated = tx.execute(
-            "UPDATE workspaces SET head_snapshot_id = ?2, updated_at = ?3 WHERE ws_id = ?1",
-            params![rec.ws_id, rec.snap_id, rec.created_at],
-        )?;
-        if updated == 0 {
-            return Err(CasError::NotFound(format!("workspace {}", rec.ws_id)));
+        if advance_head {
+            let updated = tx.execute(
+                "UPDATE workspaces SET head_snapshot_id = ?2, updated_at = ?3 WHERE ws_id = ?1",
+                params![rec.ws_id, rec.snap_id, rec.created_at],
+            )?;
+            if updated == 0 {
+                return Err(CasError::NotFound(format!("workspace {}", rec.ws_id)));
+            }
         }
         tx.commit()?;
         Ok(())

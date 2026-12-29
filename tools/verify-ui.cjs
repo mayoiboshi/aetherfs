@@ -20,6 +20,7 @@ const run = (...args) => JSON.parse(execFileSync(afs,['--json',...args],{cwd:bas
 const git = (cwd,...args) => execFileSync('git',args,{cwd,env}).toString().trim()
 let server, browser
 async function main() {
+  const protection=process.argv.includes('--protection')
   const checkDelivery=process.argv.includes('--delivery')
   const checkAssets=process.argv.includes('--assets')
   const checkLifecycle=process.argv.includes('--lifecycle')
@@ -66,6 +67,15 @@ async function main() {
   fs.mkdirSync(uiDir)
   // Only publish a complete result. Creation and the first write can race the observer.
   fs.writeFileSync(join(uiDir,'open'), '#!/bin/sh\ntmp="$HOME/finder-target.$$"\nprintf "%s" "$1" > "$tmp" && /bin/mv "$tmp" "$HOME/finder-target"\n', {mode:0o755})
+  let testProject, child
+  if (protection) {
+    testProject=run('project','create','Retention','--no-default-ws').project.project_id
+    child=run('spawn','--name','Protection','--project',testProject)
+    fs.writeFileSync(join(child.paths.work,'local.txt'),'unique')
+    fs.writeFileSync(join(pb,'.git','info','exclude'),'local-data/\n')
+    fs.mkdirSync(join(pb,'local-data'))
+    fs.writeFileSync(join(pb,'local-data','note.md'),'draft')
+  }
   const relativeHome=process.argv.includes('--alias')?'../alias/home':'../home'
   server = spawn(afs,['--home',relativeHome,'--json','ui','--port','0'],{
     env:{...env,PATH:uiDir+':'+env.PATH},cwd:uiDir
@@ -93,6 +103,7 @@ async function main() {
       if(body.target_dir && (!body.target_dir.startsWith(base+'/')||body.target_dir.includes('..')))return route.abort()
       return route.continue()
     }
+    if(protection && path.startsWith('/api/workspaces/'+b+'/snapshots/') && path.endsWith('/rollback')) return route.continue()
     if(checkHarness && path.endsWith('/launch-agent')) return route.continue()
     if(checkLifecycle && (path==='/api/workspaces/'+b+'/deliveries'||path==='/api/deliveries/'+delivery.delivery.delivery_id+'/revoke')) return route.continue()
     if(checkMove && /^\/api\/workspaces\/ws-[a-f0-9]+\/move$/.test(path)) return route.continue()
@@ -117,6 +128,51 @@ async function main() {
   const button=k=>page.locator('[data-action="'+k+'"]').first()
   const select=id=>page.locator('#sidebar [data-select-ws="'+id+'"]').click()
   const ready=()=>button('open-create-delivery').waitFor({state:'visible'})
+  if(protection) {
+    page.setDefaultTimeout(15000)
+    const sid=delivery.delivery.snapshot_id, dialog=page.locator('[role=dialog]')
+    await page.goto(url+'#/ws/'+b+'/history')
+    await page.click('[data-restore-snap="'+sid+'"]')
+    await page.waitForSelector('[data-action="confirm-rollback"]:enabled')
+    assert.ok((await dialog.textContent()).includes('local-data/note.md'))
+    fs.writeFileSync(join(pb,'local-data','note.md'),'newer')
+    await button('confirm-rollback').click()
+    await button('retry-rollback').waitFor()
+    assert.equal(fs.readFileSync(join(pb,'local-data','note.md'),'utf8'),'newer')
+    await button('retry-rollback').click()
+    await page.click('[data-action="confirm-rollback"]:enabled')
+    await page.waitForSelector('[data-undo-snap]')
+    assert.equal(fs.existsSync(join(pb,'local-data','note.md')),false)
+    await page.reload()
+    await page.click('[data-undo-snap]')
+    await page.click('[data-action="confirm-rollback"]:enabled')
+    await dialog.waitFor({state:'detached'})
+    assert.equal(fs.readFileSync(join(pb,'local-data','note.md'),'utf8'),'newer')
+    await page.click('[data-tab="space"]')
+    const build=page.locator('[data-build-info]')
+    await build.waitFor()
+    const info=run('version')
+    assert.ok((await build.textContent()).includes(info.source_id))
+    await page.locator('[data-select-ws="'+b+'"]').first().hover()
+    await page.locator('[data-del-ws="'+b+'"]').click()
+    await page.waitForSelector('[data-retention="ignored_file"]')
+    assert.ok((await dialog.textContent()).includes('local-data/note.md'))
+    assert.equal(await button('force-delete-ws').isDisabled(),true)
+    await button('close-modal').click()
+    const projBtn=page.locator('[data-del-project="'+testProject+'"]').first()
+    await projBtn.click({force:true})
+    await page.check('#mdp_delete_ws')
+    await page.waitForSelector('#mdp_forceAck')
+    assert.equal(await button('submit-delete-project').isDisabled(),true)
+    assert.ok((await dialog.textContent()).includes('local.txt'))
+    await page.check('#mdp_forceAck')
+    assert.equal(await button('submit-delete-project').isEnabled(),true)
+    await button('close-modal').click()
+    assert.deepEqual(errors,[])
+    assert.deepEqual(writes,[])
+    console.log('PASS  stale rollback, undo after reload, build, ignored paths and project confirmation')
+    return
+  }
   if (process.argv.includes('--repo-status')) {
     await checkRepositoryScopes({page,url,button})
     assert.deepEqual(errors,[])

@@ -299,6 +299,11 @@ pub struct CheckpointResult {
 /// Result of a `rollback` operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RollbackResult {
+    /// A verified checkpoint of the pre-rollback state, distinct from the previous head.
+    #[serde(default)]
+    pub safety_snapshot_id: Option<String>,
+    #[serde(default)]
+    pub safety_created: bool,
     pub ws_id: String,
     pub restored_snapshot_id: String,
     pub previous_head_snapshot_id: Option<String>,

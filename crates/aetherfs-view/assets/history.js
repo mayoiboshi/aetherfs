@@ -77,6 +77,86 @@ function versionPreviewCardHtml() {
   "</div>";
 }
 
+function recoveryFor(ws, count) {
+  const key = [ws.ws_id, ws.head_snapshot_id, count].join("/");
+  if (state.recovery?.key === key) return state.recovery.latest;
+  const pending = state.recovery = { key, latest: null };
+  apiFetch("/api/workspaces/" + encodeURIComponent(ws.ws_id) + "/rollbacks").then(data => {
+    if (state.recovery !== pending || data.ws_id !== ws.ws_id || !loadedWorkspace(ws.ws_id)) return;
+    const last = (data.rollbacks || []).find(e=>e.phase==="completed" && e.safety_snapshot_id);
+    if (last && last.target_snapshot_id === ws.head_snapshot_id) {
+      pending.latest = last;
+      if (state.activeTab === "history" && !state.modal) refreshCurrentView();
+    }
+  }).catch(() => { if (state.recovery===pending) state.recovery=null; });
+  return null;
+}
+
+async function openRollbackPreview(snapId,undo) {
+  const id=state.selectedWsId;
+  if (!loadedWorkspace(id) || !snapId) return;
+  rememberModalTrigger();
+  const m=state.modal={kind:"rollback", wsId:id,snapId,undo,
+    name:state.detailResp.detail.workspace.name,loading:true,busy:false,
+    path:"/api/workspaces/"+encodeURIComponent(id)+"/snapshots/"+encodeURIComponent(snapId)+"/rollback"};
+  renderModal();
+  try {
+    const p=await apiFetch(m.path);
+    if (p.ws_id!==id || p.target_snapshot_id!==snapId || !p.confirmation) throw new Error(L("存档点不匹配，请重试。","Checkpoint mismatch. Retry."));
+    m.preview=p;
+  } catch(e){ m.error=e; }
+  if (state.modal===m && loadedWorkspace(id)) { m.loading=false; renderModal(); }
+}
+
+async function confirmRollback() {
+  const m=state.modal;
+  if (m?.kind!=="rollback" || !m.preview || m.busy || !loadedWorkspace(m.wsId)) return;
+  m.busy=true;
+  renderModal();
+  let result;
+  try {
+    result=await apiPost(m.path,{confirmation:m.preview.confirmation});
+  } catch(e) {
+    if (state.modal===m) { m.error=e; m.busy=false; m.preview=null; renderModal(); }
+    return;
+  }
+  if (state.modal!==m || state.selectedWsId!==m.wsId) return;
+  state.recovery=null;
+  closeModal({clearStack:true});
+  await selectWorkspace(m.wsId,{tab:"history"});
+  if (state.selectedWsId===m.wsId) toast(result.safety_snapshot_id
+    ? L("已恢复，回滚前版本已保留","Restored. The previous version is saved.")
+    : L("已恢复存档点","Checkpoint restored"),"success");
+}
+
+function rollbackDialog(m) {
+  const p=m.preview;
+  const button=(action,text,disabled,style="")=>'<button class="btn '+style+'" data-action="'+action+'" '+(disabled?"disabled":"")+'>'+esc(text)+'</button>';
+  const title=m.undo?L("恢复回滚前版本","Restore pre-rollback version"):L("恢复到此存档点","Restore checkpoint");
+  let body=m.loading?'<p role="status">'+esc(L("正在比对文件、暂存区和 Git 引用…","Checking files, the Git index and refs…"))+'</p>':"";
+  if (m.error) {
+    body+=m.error.data?.code==="ROLLBACK_PREVIEW_STALE" ? '<p role="alert">'+esc(L("工作区已变化，请重新预览。","Workspace changed. Preview again."))+'</p>' :
+      renderInlineError(m.error,L("无法恢复，请检查工作区","Could not restore this workspace"));
+  }
+  if (p) {
+    const group=(label,rows)=>rows.length ? '<details class="retention-group"><summary>'+esc(label)+'</summary><ul>'+
+      rows.map(s=>'<li><code>'+esc(s)+'</code></li>').join("")+'</ul></details>':"";
+    const saved=p.needs_safety_snapshot
+      ? L("将先保存并验证当前文件和 Git 状态。可在历史中恢复回滚前版本。","Files and Git state will be saved and verified first. You can undo this restore in History.")
+      : p.safety_snapshot_id
+        ? L("回滚前版本可从此存档点恢复","The previous state is saved in")+" "+p.safety_snapshot_id
+        : L("文件和 Git 状态与目标一致，无需新建保护点。","Files and Git state match. No new checkpoint needed.");
+    body+='<p>'+esc(saved)+'</p>'+group(L("将变化的路径","Changed paths")+" · "+p.files_total,p.files)+
+      group(L("Git 引用与索引","Git references and index"),p.git_changes)+group(L("暂存内容","Staged"),p.staged)+
+      group(L("未跟踪文件","Untracked files"),p.untracked)+group(L("忽略文件","Ignored files"),p.ignored)+
+      '<p class="muted">'+esc(L("每类最多列出 100 项。临时目录不受保护，恢复时将清空 ","Up to 100 entries per group. Temporary directories are excluded and will be cleared ")+p.excluded.join(", "))+'</p>';
+  }
+  const foot='<span></span><div class="tl-actions">'+button("close-modal",t("cancel"),m.busy)+
+    (m.error ? button("retry-rollback",L("重新预览","Preview again"),false) :
+    button("confirm-rollback",m.busy?L("正在恢复…","Restoring…"):title,!p||m.busy,"btn-primary"))+"</div>";
+  return modalShell(title,m.name+" · "+m.wsId+" → "+m.snapId,body,foot);
+}
+
 function renderHistoryTab() {
   const d = state.detailResp.detail;
   const snaps = (d.snapshots || []).slice().reverse();
@@ -94,6 +174,11 @@ function renderHistoryTab() {
       ? '<div class="alert alert-green" style="font-size:12px;padding:8px 10px"><div class="alert-body"><div>' + esc(L("已在 Finder 打开只读副本", "Read-only copy opened in Finder")) + '</div><div style="margin-top:6px"><button class="btn btn-sm" data-open-action="finder" data-path="' + esc(state.lastMaterialized.path) + '">' + icon("folder", 12) + "<span>" + esc(L("再次在 Finder 打开", "Open in Finder Again")) + "</span></button></div></div></div>"
       : "");
 
+  const lastRestore = snaps.length && recoveryFor(d.workspace, snaps.length);
+  if (lastRestore && snaps.some(s=>s.snap_id===lastRestore.safety_snapshot_id)) {
+    listHtml += '<div class="tl-actions retention-scope"><span class="muted">'+esc(L("回滚前的工作已保留","Previous state saved"))+'</span>'+
+      '<button class="btn btn-sm" data-undo-snap="'+esc(lastRestore.safety_snapshot_id)+'">'+esc(L("恢复回滚前版本","Restore pre-rollback version"))+'</button></div>';
+  }
   if (!snaps.length) {
     listHtml += '<div class="empty-note" style="padding:18px">' + esc(t("noCheckpointYet")) + "</div>";
   } else {
@@ -118,6 +203,7 @@ function renderHistoryTab() {
           "</div>" +
         "</div>" +
         '<div class="tl-actions">' +
+          (isLegacy ? "" : '<button class="btn btn-sm" data-restore-snap="'+esc(s.snap_id)+'">'+esc(L("恢复…","Restore…"))+'</button>') +
           '<button class="btn btn-sm" data-diff-snap="' + esc(s.snap_id) + '" title="' + esc(t("compareFromHere")) + '">' + icon("diff", 12) + '<span class="tl-full">' + esc(t("compareFromHere")) + '</span><span class="tl-short">' + esc(L("对比当前", "Compare")) + "</span></button>"  +
           '<button class="btn btn-sm btn-ghost" data-mat-snap="' + esc(s.snap_id) + '" ' + (busy ? "disabled" : "") + ' title="' + esc(t("browseReadonly")) + '">' + icon("eye", 13) + '<span class="tl-full">' + esc(busy ? t("browsing") : t("browseReadonly")) + '</span><span class="tl-short">' + esc(busy ? t("browsing") : L("打开只读副本", "Read-only copy")) + "</span></button>"  +
         "</div>" +

@@ -191,6 +191,9 @@ fn build_router(home: AetherHome, token: String) -> Router {
             "/workspaces/{id}/snapshots/{snap_id}/materialize",
             post(handlers::materialize_snapshot),
         )
+        .route("/workspaces/{id}/rollbacks", get(handlers::rollback_history))
+        .route("/workspaces/{id}/snapshots/{snap_id}/rollback",
+            get(handlers::rollback_preview).post(handlers::rollback_confirm))
         .route("/workspaces/{id}/apply/preview", post(handlers::apply_preview))
         .route("/workspaces/{id}/apply/confirm", post(handlers::apply_confirm))
         .route(

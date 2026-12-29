@@ -1139,7 +1139,7 @@ function renderModal() {
     }
   }
   if (!target && !wasOpen) {
-    if (m.kind === "revokeDelivery" || m.kind === "deleteWs" || m.kind === "deleteProject" || m.kind === "ledger" || m.kind === "shortcuts") {
+    if (m.kind === "rollback" || m.kind === "revokeDelivery" || m.kind === "deleteWs" || m.kind === "deleteProject" || m.kind === "ledger" || m.kind === "shortcuts") {
       target = card.querySelector('.modal-foot [data-action="close-modal"]') || card.querySelector('[data-action="close-modal"]');
     } else {
       target = Array.from(card.querySelectorAll(".modal-body input:not(:disabled), .modal-body select:not(:disabled), .modal-body textarea:not(:disabled)"))
@@ -1151,6 +1151,7 @@ function renderModal() {
 }
 
 function renderModalInner(root, m) {
+  if (m.kind === "rollback") { root.innerHTML = rollbackDialog(m); return; }
   if (m.kind === "revokeDelivery") {
     const label = L("撤销定稿", "Revoke Delivery");
     const body = renderInlineError(m.error, label) +
