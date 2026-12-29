@@ -1,3 +1,14 @@
+function diffPointLabel(sid) {
+  if (!sid) return t("diffAutoFrom");
+  if (sid==="live") return L("当前工作区","Live workspace");
+  if (sid==="empty") return L("空目录","Empty folder");
+  if (sid.startsWith("git:")) {
+    const last=sid.split(":").pop();
+    return L("Git 初始基线","Initial Git baseline") +
+      (/^[0-9a-f]{40,64}$/i.test(last) ? " "+shortSha(last) : "");
+  }
+  return shortSha(sid.replace(/^snap-/,""));
+}
 function renderDiffResultHtml() {
   if (state.diffError) return renderInlineError(state.diffError, t("diffWorkbenchTitle"), "retry-diff");
   if (state.diffLoading && !state.diffReport) return '<div class="empty-note">' + esc(t("diffRunning")) + "</div>";
@@ -7,7 +18,7 @@ function renderDiffResultHtml() {
   }
   const files = rep.files || [];
   let html = '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:14px">' +
-    '<span class="pill pill-blue">' + esc(rep.from && rep.from.length > 16 ? String(rep.from).replace(/^snap-/, "").slice(0, 8) + " → " + (rep.to === "live" ? L("当前", "Current") : String(rep.to).replace(/^snap-/, "").slice(0, 8)) : (rep.to === "live" ? L("存档与当前工作区对比", "Checkpoint vs Current") : L("版本对比", "Comparison"))) + "</span>" +
+    '<span class="diff-pair">'+esc(diffPointLabel(rep.from)+" → "+diffPointLabel(rep.to))+'</span>' +
     '<span class="pill pill-green num">+' + esc(rep.total_added_lines) + "</span>" +
     '<span class="pill pill-red num">−' + esc(rep.total_removed_lines) + "</span>" +
     '<span class="muted num">' + files.length + " " + esc(L("个文件", "files")) + "</span></div>";
@@ -80,14 +91,14 @@ function versionPreviewCardHtml() {
 function recoveryFor(ws, count) {
   const key = [ws.ws_id, ws.head_snapshot_id, count].join("/");
   if (state.recovery?.key === key) return state.recovery.latest;
-  const pending = state.recovery = { key, latest: null };
+  const pending = state.recovery = { key, wsId:ws.ws_id, latest: null };
   apiFetch("/api/workspaces/" + encodeURIComponent(ws.ws_id) + "/rollbacks").then(data => {
     if (state.recovery !== pending || data.ws_id !== ws.ws_id || !loadedWorkspace(ws.ws_id)) return;
     const entries=data.rollbacks || [];
     pending.conflict=entries.find(e=>e.preserved);
-    pending.interrupted=entries.find(e=>e.phase==="committed" || e.phase==="started" || e.phase==="prepared");
-    const last = entries.find(e=>e.phase==="completed" && e.safety_snapshot_id);
-    if (last && last.target_snapshot_id === ws.head_snapshot_id) {
+    pending.interrupted=entries.find(e=>["committed","started","prepared"].includes(e.phase));
+    const last = entries.find(e=>e.phase==="completed");
+    if (last?.safety_snapshot_id && !pending.interrupted && last.target_snapshot_id === ws.head_snapshot_id) {
       pending.latest = last;
     }
     if ((pending.latest || pending.interrupted || pending.conflict) && state.activeTab === "history" && !state.modal) refreshCurrentView();
@@ -120,7 +131,24 @@ async function confirmRollback() {
   try {
     result=await apiPost(m.path,{confirmation:m.preview.confirmation});
   } catch(e) {
-    if (state.modal===m) { m.error=e; m.busy=false; m.preview=null; renderModal(); }
+    if (state.modal!==m || state.selectedWsId!==m.wsId) return;
+    state.recovery=null;
+    m.error=e;
+    m.preview=null;
+    m.needsReview=e.data?.code!=="ROLLBACK_PREVIEW_STALE";
+    if (m.needsReview) {
+      const receipt=await apiFetch("/api/workspaces/"+encodeURIComponent(m.wsId)+"/rollbacks").catch(()=>null);
+      if (state.modal!==m || state.selectedWsId!==m.wsId) return;
+      if (receipt?.ws_id===m.wsId) {
+        const recent=receipt.rollbacks?.[0];
+        if (recent?.target_snapshot_id===m.snapId) m.recent=recent;
+      }
+      await refreshWorkspaceData().catch(()=>false);
+      if (state.modal!==m || state.selectedWsId!==m.wsId) return;
+      refreshCurrentView();
+    }
+    m.busy=false;
+    renderModal();
     return;
   }
   if (state.modal!==m || state.selectedWsId!==m.wsId) return;
@@ -145,8 +173,13 @@ function rollbackDialog(m) {
     body+=m.error.data?.code==="ROLLBACK_PREVIEW_STALE" ? '<p role="alert">'+esc(L("工作区已变化，请重新预览。","Workspace changed. Preview again."))+'</p>' :
       renderInlineError(m.error,L("无法恢复，请检查工作区","Could not restore this workspace"));
   }
+  if (m.recent) {
+    body+='<p class="muted">'+esc(L("最近一笔相同目标的记录 ","Most recent receipt for this target ")+fmtDate(m.recent.updated_at)+
+      (m.recent.committed ? L(" · 已提交"," · Committed") : L(" · 未提交"," · Not committed")))+'</p>';
+    if (m.recent.preserved) body+='<p style="overflow-wrap:anywhere">'+esc(L("冲突副本 ","Retained copy ")+formatHomeDisplayPath(m.recent.preserved))+'</p>';
+  }
   if (p) {
-    const group=(label,rows)=>rows.length ? '<details class="retention-group"><summary>'+esc(label)+'</summary><ul>'+
+    const group=(label,rows)=>rows.length ? '<details class="retention-group"><summary>'+esc(label)+'</summary><ul tabindex="0" aria-label="'+esc(label)+'">'+
       rows.map(s=>'<li><code>'+esc(s)+'</code></li>').join("")+'</ul></details>':"";
     const saved=p.needs_safety_snapshot
       ? L("将先保存并验证当前文件和 Git 状态。可在历史中恢复回滚前版本。","Files and Git state will be saved and verified first. You can undo this restore in History.")
@@ -159,9 +192,15 @@ function rollbackDialog(m) {
       '<p class="muted">'+esc(L("每类最多列出 100 项。临时目录不受保护，恢复时将清空 ","Up to 100 entries per group. Temporary directories are excluded and will be cleared ")+p.excluded.join(", "))+'</p>';
   }
   const foot='<span></span><div class="tl-actions">'+button("close-modal",t("cancel"),m.busy)+
-    (m.error ? button("retry-rollback",L("重新预览","Preview again"),false) :
+    (m.needsReview || m.error?.data?.code==="ROLLBACK_PENDING" ? "" : m.error ? button("retry-rollback",L("重新预览","Preview again"),false) :
     button("confirm-rollback",m.busy?L("正在恢复…","Restoring…"):title,!p||m.busy,"btn-primary"))+"</div>";
   return modalShell(title,m.name+" · "+m.wsId+" → "+m.snapId,body,foot);
+}
+
+function comparisonOption(s) {
+  const label=String(s.message||"").startsWith("Before rollback to snap-")
+    ? L("回滚前保护点","Safety checkpoint") : friendlySnapMessage(s.message);
+  return diffPointLabel(s.snap_id)+" · "+label.slice(0,22)+" · "+fmtDate(s.created_at).slice(5,19);
 }
 
 function renderHistoryTab() {
@@ -181,13 +220,13 @@ function renderHistoryTab() {
       ? '<div class="alert alert-green" style="font-size:12px;padding:8px 10px"><div class="alert-body"><div>' + esc(L("已在 Finder 打开只读副本", "Read-only copy opened in Finder")) + '</div><div style="margin-top:6px"><button class="btn btn-sm" data-open-action="finder" data-path="' + esc(state.lastMaterialized.path) + '">' + icon("folder", 12) + "<span>" + esc(L("再次在 Finder 打开", "Open in Finder Again")) + "</span></button></div></div></div>"
       : "");
 
-  const lastRestore = snaps.length && recoveryFor(d.workspace, snaps.length);
+  const lastRestore = recoveryFor(d.workspace, snaps.length);
   if (state.recovery?.interrupted) listHtml+='<p role="alert">'+esc(state.recovery.interrupted.committed ?
     L("回滚已提交，需运行 afs repair 完成清理。","Rollback committed. Run afs repair to finish cleanup.") :
     L("回滚尚未提交，请先运行 afs repair。","Rollback interrupted before commit. Run afs repair first."))+'</p>';
   if (state.recovery?.conflict) listHtml+='<p role="alert" style="overflow-wrap:anywhere">'+esc(L("另存的冲突副本 ","Retained conflicting files ")+formatHomeDisplayPath(state.recovery.conflict.preserved))+'</p>';
   if (lastRestore && snaps.some(s=>s.snap_id===lastRestore.safety_snapshot_id)) {
-    listHtml += '<div class="tl-actions retention-scope"><span class="muted">'+esc(L("回滚前的工作已保留","Previous state saved"))+'</span>'+
+    listHtml += '<div class="tl-actions retention-scope"><span class="muted">'+esc(L("回滚前版本 ","Previous state ")+diffPointLabel(lastRestore.safety_snapshot_id))+'</span>'+
       '<button class="btn btn-sm" data-undo-snap="'+esc(lastRestore.safety_snapshot_id)+'">'+esc(L("恢复回滚前版本","Restore pre-rollback version"))+'</button></div>';
   }
   if (!snaps.length) {
@@ -226,11 +265,11 @@ function renderHistoryTab() {
   let diffCard = "";
   if (diffVisible) {
     const fromOpts = '<option value=""' + (!state.diffFrom ? " selected" : "") + ">" + esc(t("diffAutoFrom")) + "</option>" +
-      snaps.map(s => '<option value="' + esc(s.snap_id) + '"' + (state.diffFrom === s.snap_id ? " selected" : "") + ">" + esc(friendlySnapMessage(s.message).slice(0, 22) + " · " + fmtDate(s.created_at).slice(5, 16)) + "</option>").join("");
+      snaps.map(s => '<option value="' + esc(s.snap_id) + '"' + (state.diffFrom === s.snap_id ? " selected" : "") + ">" + esc(comparisonOption(s)) + "</option>").join("");
     const toOpts = '<option value="live"' + (state.diffTo === "live" || !state.diffTo ? " selected" : "") + ">" + esc(t("diffLiveTo")) + "</option>" +
-      snaps.map(s => '<option value="' + esc(s.snap_id) + '"' + (state.diffTo === s.snap_id ? " selected" : "") + ">" + esc(friendlySnapMessage(s.message).slice(0, 22) + " · " + fmtDate(s.created_at).slice(5, 16)) + "</option>").join("");
+      snaps.map(s => '<option value="' + esc(s.snap_id) + '"' + (state.diffTo === s.snap_id ? " selected" : "") + ">" + esc(comparisonOption(s)) + "</option>").join("");
 
-    const shortRef = sid => sid === "live" ? L("当前工作区", "Live workspace") : (sid ? shortSha(String(sid).replace(/^snap-/, "")) : t("diffAutoFrom"));
+    const shortRef = diffPointLabel;
     const activePairLabel = (state.diffFrom || state.diffReport) ? (shortRef(state.diffFrom || (state.diffReport && state.diffReport.from)) + " → " + shortRef(state.diffTo || "live")) : "";
     diffCard = '<div class="card card-pad" id="historyDiffCard">' +
       '<div class="card-head"><h2 class="card-title">' + icon("diff", 15) + " " + esc(t("diffWorkbenchTitle")) + (activePairLabel ? ' <span class="mono muted" style="font-weight:500;font-size:12px">(' + esc(activePairLabel) + ")</span>" : "") + "</h2>" +

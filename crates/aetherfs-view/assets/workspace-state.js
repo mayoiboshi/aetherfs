@@ -30,7 +30,7 @@ async function refreshWorkspaceData() {
     if (state.selectedWsId !== wsId || seq !== workspaceRequest) return false;
     const [detailRes, ctxRes, delivRes] = responses;
     const accepted = acceptWorkspace(wsId, detailRes, ctxRes, delivRes);
-    Object.assign(state, accepted, { workspaceError: null, repoCheckedAt: Date.now() });
+    Object.assign(state, accepted, { workspaceError: null, repoCheckedAt: Date.now(), recovery:null });
   } catch (err) {
     if (state.selectedWsId !== wsId || seq !== workspaceRequest) return false;
     state.detailResp = state.contextResp = null;
@@ -59,12 +59,12 @@ async function selectWorkspace(wsId, opts) {
   state._lastCtxPollFp = null;
   if (wsId) state._explicitLedger = false;
   state.selectedWsId = wsId;
+  state.recovery = null;
   if (!options.keepTab) state.activeTab = options.tab || "task";
   if (wsId && state.activeTab === "space") loadLedger();
   state.previewCache = {};
   state.previewError = null;
-  state.diffReport = null;
-  state.diffError = null;
+  resetComparison();
   state.diffFrom = "";
   state.diffTo = "live";
   state.activeDiffFrom = null;

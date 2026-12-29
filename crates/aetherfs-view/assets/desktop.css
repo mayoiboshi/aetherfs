@@ -509,3 +509,6 @@ html[lang=en] #sidebarCreateActions .sidebar-create-btn {font-size:11.5px;gap:3p
 .retention-scope p, .retention-group p { margin: 5px 0; font-size: 12px; line-height: 1.5; }
 .retention-group summary { cursor: pointer; font-weight: 550; }
 .retention-group ul { font-size: 12px; line-height: 1.55; max-height: 150px; overflow: auto; padding-left: 19px; margin: 6px 0; }
+
+.diff-pair { color:var(--muted); line-height:1.5; font-size:12px; overflow-wrap:anywhere; }
+.retention-group summary:focus-visible,.retention-group ul:focus-visible { outline:2px solid var(--accent); outline-offset:2px; border-radius:4px; }

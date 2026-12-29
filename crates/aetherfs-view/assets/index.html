@@ -186,7 +186,8 @@ function friendlyBranchLabel(br) {
 function friendlySnapMessage(msg) {
   const raw = String(msg || "").trim();
   if (raw.startsWith("Before rollback to snap-")) {
-    return L("回滚前保护点 · ", "Before rollback · ") + raw.slice("Before rollback to ".length);
+    const target=raw.slice("Before rollback to snap-".length);
+    return L("恢复至 "+shortSha(target)+" 前的保护点", "Before restoring "+shortSha(target));
   }
   if (raw.startsWith("delivery: ")) {
     const rest = raw.slice("delivery: ".length);
@@ -549,14 +550,31 @@ function localizeError(err) {
   if (!err) return t("loadFailed");
   if (err.isNetworkError || err.network) {
     return L(
-      "暂时无法完成检查：本地 AetherFS 服务未响应，你的工作区与源仓库均未改动。请稍后重试或重新加载页面。",
-      "Cannot reach local AetherFS service right now. Your workspace and source repository are unchanged. Please retry in a moment."
+      "本地服务未响应，操作结果尚未确认。连接恢复后请刷新并核对记录，再决定是否重试。",
+      "Local service unavailable. Refresh and check the result before retrying."
     );
   }
   const data = err.data || {};
   const code = data.code || data.error || "";
   const msg = data.message || err.message || "";
   const isZh = state.lang === "zh-CN";
+  const operationErrors = {
+    SOURCE_NOT_FOUND: L("找不到这个目录。请检查路径，或重新选择文件夹。","Folder not found. Check the path or select the folder again."),
+    SOURCE_NOT_DIRECTORY: L("此处需要一个目录，请选择文件夹。","Choose a folder instead of a file."),
+    SOURCE_UNREADABLE: L("无法读取这个目录，请检查访问权限。","Cannot read the folder. Check its permissions."),
+    ROLLBACK_PENDING: L("上次回滚尚未收尾。请先核对历史记录，再运行 afs repair。","Rollback needs recovery. Review History before running afs repair."),
+    ROLLBACK_COMMITTED: L("回滚已生效，收尾尚未完成。请先查看历史记录，再运行 afs repair。","Rollback committed. Review History and run afs repair to finish cleanup."),
+    ROLLBACK_RESTORED: L("已恢复原目录，交换时的另一份内容已保留。请在历史中核对冲突副本。","Original directory restored. Review the displaced copy in History."),
+    MISSING_REPOSITORY: L("已登记仓库缺少 Git 元数据。请先核对目录和存档，当前文件仍保留。","A registered repository is missing Git metadata. Check its directory and checkpoints."),
+    WORKSPACE_DELETE_PENDING: L("上次删除尚未完成。请保留原目录与隔离副本，核对后用 afs repair 处理。","Workspace removal is unresolved. Keep both copies and review before running afs repair."),
+    WORKSPACE_DELETE_COMMITTED: L("已删除工作区登记，目录清理尚未完成。请核对后运行 afs repair。","Workspace removed. Check the remaining files and run afs repair to finish cleanup."),
+    PROJECT_DELETE_PENDING: L("项目仍有待处理的删除批次。请在侧栏查看详情。","An earlier project removal needs recovery. See the sidebar for details."),
+    PROJECT_DELETE_RECOVERY_PENDING: L("批次进度未能写入。请用 afs project deletions --pending 核对，再运行 afs repair。","Batch progress unavailable. Check afs project deletions --pending before running afs repair."),
+    PROJECT_DELETE_NEEDS_REVIEW: L("存在冲突目录。请先保留两侧内容，按侧栏记录核对原位置和隔离位置。","Conflicting directories need review. Keep both paths and check the sidebar."),
+    PROJECT_DELETE_RESTORED: L("删除未生效，已恢复原目录。请重新核对工作区和外部副本。","Deletion was reversed. Review the restored directories and external copies."),
+    DELETE_PREFLIGHT_STALE: L("内容或范围已变化，请重新预检。","Contents or scope changed. Preview again."),
+  };
+  if (operationErrors[code]) return operationErrors[code];
   const mapZh = {
     ASSET_GIT_TRACKED: "Git 已跟踪这个挂载路径。请检查暂存区和当前提交，保留本地数据。",
     ASSET_IN_USE: "仍有工作区或存档引用这份素材，无法删除。",
@@ -671,8 +689,8 @@ function localizeError(err) {
   }
   if (err.status >= 500 || (typeof err.status === "number" && err.status >= 400 && msg.startsWith("HTTP "))) {
     const base = isZh
-      ? "本地服务处理这次请求时遇到问题，你的工作区与源仓库未被改动。可稍后重试或重新加载。"
-      : "The local service could not complete this request. Your workspace and source repository are unchanged. Please retry.";
+      ? "本地服务未能确认操作结果。请刷新并查看操作记录，避免重复执行。"
+      : "The service could not confirm the outcome. Refresh and check the recorded state before retrying.";
     const cleanDetail = String((data && data.message) || msg || "").replace(/^HTTP\s+\d{3}\s*[:：-]?\s*/i, "").trim();
     const looksTechnical = containsInternalJargon(cleanDetail) || /src\/|\.rs:\d+|panicked|stack backtrace|traceback|\b0x[0-9a-f]+\b/i.test(cleanDetail) || /^HTTP\s/i.test(cleanDetail);
     if (cleanDetail && cleanDetail.length <= 120 && !looksTechnical) {
@@ -1236,29 +1254,40 @@ function renderCurrentWithScrollKeep() {
   if (appView) {}
 }
 
+let diffRequest=0;
+function resetComparison() {
+  ++diffRequest;
+  state.diffReport=null;
+  state.diffError=null;
+  state.diffLoading=false;
+  state.activeDiffFrom=null;
+}
 async function runDiff() {
-  if (!state.selectedWsId) return;
-  state.histDiffOpen = true;
-  const wsId = state.selectedWsId;
-  state.diffLoading = true;
-  state.diffError = null;
+  const wsId=state.selectedWsId;
+  if (!loadedWorkspace(wsId)) return false;
+  resetComparison();
+  const seq=diffRequest;
+  state.histDiffOpen=true;
+  state.diffLoading=true;
   refreshCurrentView();
   try {
-    const qs = new URLSearchParams();
-    if (state.diffFrom) qs.set("from", state.diffFrom);
-    if (state.diffTo) qs.set("to", state.diffTo);
-    const q = qs.toString();
-    const rep = await apiFetch("/api/workspaces/" + encodeURIComponent(wsId) + "/diff" + (q ? "?" + q : ""));
-    if (state.selectedWsId !== wsId) return;
-    state.diffReport = rep;
-    state.activeDiffFrom = rep && rep.from ? rep.from : (state.diffFrom || null);
-  } catch (err) {
-    state.diffError = err;
-    state.activeDiffFrom = null;
+    const qs=new URLSearchParams();
+    if (state.diffFrom) qs.set("from",state.diffFrom);
+    if (state.diffTo) qs.set("to",state.diffTo);
+    const rep=await apiFetch("/api/workspaces/"+encodeURIComponent(wsId)+"/diff?"+qs.toString());
+    if (seq!==diffRequest || !loadedWorkspace(wsId)) return false;
+    state.diffReport=rep;
+    state.activeDiffFrom=rep?.from || null;
+  } catch(err) {
+    if (seq!==diffRequest || !loadedWorkspace(wsId)) return false;
+    state.diffError=err;
   } finally {
-    state.diffLoading = false;
+    if (seq===diffRequest) {
+      state.diffLoading=false;
+      refreshCurrentView();
+    }
   }
-  refreshCurrentView();
+  return !!state.diffReport;
 }
 
 async function materializeSnapshot(snapId, openFinder) {
@@ -1319,6 +1348,7 @@ function switchToTab(nextTab, opts) {
   if (state.briefDrawerOpen) closeBriefDrawer(false);
   state._explicitLedger = false;
   saveFolderTreeScroll();
+  if (nextTab==="history") state.recovery=null;
   state.activeTab = nextTab;
   if (nextTab === "space") loadLedger();
   if (nextTab === "deliveries") {
@@ -1444,8 +1474,13 @@ async function refreshAll(isAuto) {
       state.detailResp = null;
       state.contextResp = null;
     }
+    let fresh=true;
+    if (!isAuto && state.activeTab==="history" && state.histDiffOpen && (state.diffReport || state.diffError || state.diffLoading)
+        && (!state.diffTo || state.diffTo==="live" || !state.diffFrom)) {
+      fresh=await runDiff();
+    }
     render();
-    if (!isAuto) toast(t("refreshed"), "success");
+    if (!isAuto && fresh && !state.workspaceError) toast(t("refreshed"), "success");
 
     if (state.selectedWsId && state.detailResp) {
       if (state.activeTab === "deliveries") {
@@ -1808,7 +1843,10 @@ async function submitWorkspaceCreate(scope) {
   } catch (err) {
     form.error = err;
     const errText = (err && err.data && err.data.message) ? String(err.data.message) : "";
-    if (err && err.status === 400 && /project_id|project/i.test(errText) && !/source/i.test(errText)) {
+    if (["SOURCE_NOT_FOUND","SOURCE_NOT_DIRECTORY","SOURCE_UNREADABLE"].includes(err?.data?.code || err?.data?.error)) {
+      form.error=null;
+      form.fieldErrors={sourcePath:localizeError(err)};
+    } else if (err && err.status === 400 && /project_id|project/i.test(errText) && !/source/i.test(errText)) {
       form.fieldErrors = { project: errText };
     } else if (err && err.status === 400 && /rev|ref|branch/i.test(errText)) {
       form.fieldErrors = { rev: localizeError(err) };
@@ -1823,7 +1861,10 @@ async function submitWorkspaceCreate(scope) {
       if (!state.modal.busy && form.fieldErrors && Object.keys(form.fieldErrors).length) state._focusInvalidOnce = true;
       renderModal();
     }
-    else if (scope !== "modal") render();
+    else if (scope !== "modal") {
+      render();
+      if (form.fieldErrors?.sourcePath) document.getElementById("ew_sourcePath")?.focus();
+    }
   }
 }
 
@@ -2109,7 +2150,7 @@ document.addEventListener("input", ev => {
       if (id === "mcp_new") { m.newPassword = el.value; clearInlineFieldError(m, "newPassword", el); }
       if (id === "mcp_new2") { m.newPassword2 = el.value; clearInlineFieldError(m, "newPassword2", el); }
     } else if (m.kind === "ws" && m.form) {
-      if (id === "mw_sourcePath") { m.form.sourcePath = el.value; updateWsSourceHints("mw"); updateWsPreviewBox("mw"); }
+      if (id === "mw_sourcePath") { clearInlineFieldError(m.form,"sourcePath",el); m.form.sourcePath = el.value; updateWsSourceHints("mw"); updateWsPreviewBox("mw"); }
       if (id === "mw_sourceUrls") { m.form.sourceUrls = el.value; updateWsPreviewBox("mw"); }
       if (id === "mw_name") { m.form.name = el.value; updateWsPreviewBox("mw"); }
       if (id === "mw_rev") { m.form.rev = el.value; updateWsPreviewBox("mw"); }
@@ -2318,8 +2359,13 @@ document.addEventListener("change", async ev => {
     await ensureCodeTreeLoaded(true);
     return;
   }
-  if (id === "diffFromSelect") { state.diffFrom = el.value; return; }
-  if (id === "diffToSelect") { state.diffTo = el.value; return; }
+  if (id === "diffFromSelect" || id === "diffToSelect") {
+    if (id === "diffFromSelect") state.diffFrom=el.value; else state.diffTo=el.value;
+    resetComparison();
+    refreshCurrentView();
+    document.getElementById(id)?.focus({preventScroll:true});
+    return;
+  }
 
   if (state.modal) {
     const m = state.modal;
@@ -2611,9 +2657,7 @@ document.addEventListener("click", async ev => {
   }
   if (target.closest('[data-action="close-history-diff"]')) {
     state.histDiffOpen = false;
-    state.diffReport = null;
-    state.diffError = null;
-    state.diffLoading = false;
+    resetComparison();
     refreshCurrentView();
     return;
   }
@@ -3266,10 +3310,10 @@ document.addEventListener("keydown", ev => {
       if (items.length) {
         const first = items[0], last = items[items.length - 1];
         const active = document.activeElement;
-        if (ev.shiftKey && (active === first || !items.includes(active))) {
+        if (ev.shiftKey && (active === first || active === card || !card.contains(active))) {
           ev.preventDefault();
           last.focus();
-        } else if (!ev.shiftKey && (active === last || !items.includes(active))) {
+        } else if (!ev.shiftKey && (active === last || active === card || !card.contains(active))) {
           ev.preventDefault();
           first.focus();
         }
@@ -3321,7 +3365,7 @@ document.addEventListener("keydown", ev => {
   if (state.drawerOpen) {
     const sidebar = document.getElementById("sidebar");
     if (ev.key === "Tab" && sidebar && sidebar.querySelectorAll) {
-      const focusables = Array.from(sidebar.querySelectorAll('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])')).filter(el => !el.hidden);
+      const focusables = modalFocusableList(sidebar);
       if (focusables.length) {
         const first = focusables[0], last = focusables[focusables.length - 1];
         const cur = document.activeElement;

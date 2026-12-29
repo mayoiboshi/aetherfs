@@ -792,6 +792,7 @@ function removalEvidence(pf) {
   if (!pf) return "";
   const groups = new Map();
   const labels = {
+    source_changed:L("来源已移走或已改写的文件","Original files moved or changed"),
     inherited_ref:L("来源不再保留的引用","Inherited refs no longer retained by the source"),
     git_ref:L("仅在本区可达的提交或引用", "Local-only commits and refs"),
     stash:L("仅在本区的 Git 暂存栈", "Local Git stashes"),
@@ -894,20 +895,19 @@ function openDeleteProjectModal(projectId) {
     busy: false,
     error: null
   };
-  renderModal();
+  fetchProjectDeletion(state.modal);
 }
 
 async function fetchProjectDeletion(m) {
   const seq = m.request = (m.request || 0) + 1;
   m.forceAck = m.needForce = m.busyConflict = false;
   m.preflight = m.error = null;
-  if (!m.deleteWorkspaces) { renderModal(); return; }
   m.preflightLoading = true;
   renderModal();
   try {
-    const check = await apiFetch("/api/projects/" + encodeURIComponent(m.projectId) + "/delete-preflight");
+    const check = await apiFetch("/api/projects/" + encodeURIComponent(m.projectId) + "/delete-preflight?delete_workspaces="+String(m.deleteWorkspaces));
     if (state.modal !== m || m.request !== seq) return;
-    if (check.project_id !== m.projectId || !check.delete_workspaces) throw new Error(L("项目范围已变，请重试。","Project scope changed. Retry."));
+    if (check.project_id !== m.projectId || check.delete_workspaces!==m.deleteWorkspaces) throw new Error(L("项目范围已变，请重试。","Project scope changed. Retry."));
     m.preflight = check;
     m.wsCount = check.workspaces.length;
     m.busyConflict = check.busy;
@@ -923,9 +923,10 @@ async function fetchProjectDeletion(m) {
 }
 
 function canRemoveProject(m) {
-  return !m.busy && (!m.deleteWorkspaces ||
-    (m.preflight?.confirmation && !m.preflightLoading && !m.busyConflict &&
-      (m.preflight.can_delete_directly || (m.needForce && m.forceAck))));
+  return !m.busy && !m.preflightLoading && !m.busyConflict && !m.error &&
+    m.preflight?.delete_workspaces===m.deleteWorkspaces && !m.preflight.asset_count &&
+    (!m.deleteWorkspaces || !!m.preflight.confirmation) &&
+    (m.preflight.can_delete_directly || (m.needForce && m.forceAck));
 }
 
 function pickNextWorkspaceId(remainingIds, preferredIds) {
@@ -964,9 +965,16 @@ async function submitDeleteWorkspace(force) {
   m.error = null;
   renderModal();
   try {
-    await apiFetch("/api/workspaces/" + encodeURIComponent(wsId) + "?force=" + (force ? "true" : "false") + "&confirm=" + encodeURIComponent(m.preflight.confirmation), { method: "DELETE" });
+    const result = await apiFetch("/api/workspaces/" + encodeURIComponent(wsId) + "?force=" + (force ? "true" : "false") + "&confirm=" + encodeURIComponent(m.preflight.confirmation), { method: "DELETE" });
+    if (state.modal!==m) return;
+    const status = await apiFetch("/api/activity").catch(()=>null);
+    if (state.modal!==m) return;
+    if (!status) {
+      state.modal={kind:"removalResult",name:m.name,result};
+      renderModal();
+      return;
+    }
     closeModal({ clearStack: true });
-    const status = await apiFetch("/api/activity");
     state.status = status;
     state.authed = true;
     const remainingIds = getWorkspaces().map(w => w.ws_id);
@@ -977,11 +985,16 @@ async function submitDeleteWorkspace(force) {
     } else {
       clearSelectedWorkspaceView();
     }
+    if (result.preserved) {
+      toast(L("工作区已移除，晚到的改动保留在 ","Workspace removed. Late edits retained at ")+formatHomeDisplayPath(result.preserved),"error");
+      return;
+    }
     toast(L("已删除工作区「", "Deleted workspace \"") + wsName + L("」", "\""), "success");
   } catch (err) {
     if (!state.modal || state.modal.kind !== "deleteWs" || state.modal.wsId !== wsId) return;
     const cur = state.modal;
     cur.busy = false;
+    cur.forceAck=false;
     const code = (err.data && (err.data.code || err.data.error)) || "";
     if (err.status === 409 && ["WORKSPACE_HAS_UNSAVED_CHANGES","DELETE_PREFLIGHT_STALE"].includes(code)) {
       cur.stale = true;
@@ -993,7 +1006,11 @@ async function submitDeleteWorkspace(force) {
       cur.preflight = Object.assign({}, cur.preflight || {}, { busy: true, can_delete_directly: false, requires_force: false });
       cur.error = null;
     } else {
-      cur.error = err;
+      cur.forceAck=false;
+      cur.preflight=null;
+      cur.preflightError=err;
+      cur.stage="initial";
+      cur.error=null;
     }
     renderModal();
   }
@@ -1021,8 +1038,15 @@ async function submitDeleteProject(force) {
       "&force=" + (useForce ? "true" : "false") + (deleteWsFlag ? "&confirm="+encodeURIComponent(m.preflight.confirmation) : ""),
       { method: "DELETE" }
     );
+    if (state.modal!==m) return;
+    const status = await apiFetch("/api/activity").catch(()=>null);
+    if (state.modal!==m) return;
+    if (!status) {
+      state.modal={kind:"removalResult",name:m.name,result};
+      renderModal();
+      return;
+    }
     closeModal();
-    const status = await apiFetch("/api/activity");
     state.status = status;
     state.authed = true;
     const remainingIds = getWorkspaces().map(w => w.ws_id);
@@ -1047,6 +1071,7 @@ async function submitDeleteProject(force) {
     if (!state.modal || state.modal.kind !== "deleteProject" || state.modal.projectId !== projectId) return;
     const cur = state.modal;
     cur.busy = false;
+    cur.forceAck=false;
     const code = (err.data && (err.data.code || err.data.error)) || "";
     if (err.status === 409 && ["WORKSPACE_HAS_UNSAVED_CHANGES","DELETE_PREFLIGHT_STALE"].includes(code)) {
       cur.stale = true;
@@ -1074,8 +1099,9 @@ function modalShell(title, sub, bodyHtml, footHtml, wide) {
 
 function modalFocusableList(card) {
   if (!card || !card.querySelectorAll) return [];
-  return Array.from(card.querySelectorAll('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'))
-    .filter(el => !el.hidden);
+  return Array.from(card.querySelectorAll('a[href],button,input,select,textarea,summary,[contenteditable="true"],[tabindex]'))
+    .filter(el => el.tabIndex>=0 && !el.matches(":disabled") && !el.closest("[hidden],[inert],[aria-hidden=true]") &&
+      el.getClientRects().length && getComputedStyle(el).visibility==="visible");
 }
 
 function modalFieldErrorHtml(fieldErrors, key, inputId) {
@@ -1156,6 +1182,17 @@ function renderModal() {
 }
 
 function renderModalInner(root, m) {
+  if (m.kind==="removalResult") {
+    const batch=m.result.batch;
+    const extra=batch?.batch_id || m.result.preserved || "";
+    const message=batch && batch.status!=="completed"
+      ? L("项目登记已删除，文件清理未完成。请核对批次后运行 afs repair。","Project removed. Cleanup is pending. Check the batch before running afs repair.")
+      : L("删除操作已完成。","Removal completed.");
+    root.innerHTML=modalShell(L("已处理，列表未刷新","Processed, list not refreshed"),m.name,
+      '<p role="status">'+esc(message)+'</p><code style="overflow-wrap:anywhere">'+esc(extra)+'</code><p>'+esc(L("请刷新列表核对结果，无需再次删除。","Refresh the list to check the result. Do not submit again."))+'</p>',
+      '<span></span><button class="btn" data-action="close-modal">'+esc(t("close"))+'</button>');
+    return;
+  }
   if (m.kind === "rollback") { root.innerHTML = rollbackDialog(m); return; }
   if (m.kind === "revokeDelivery") {
     const label = L("撤销定稿", "Revoke Delivery");
@@ -1523,23 +1560,19 @@ function renderModalInner(root, m) {
   }
 
   if (m.kind === "deleteProject") {
-    let body = '<div class="card card-pad" style="background:var(--surface-subtle);margin-bottom:12px">' +
-        '<div style="font-weight:600;font-size:13.5px">' + esc(m.name) + "</div>" +
-        '<div class="muted" style="font-size:12px;margin-top:4px">' + esc(L("包含 " + m.wsCount + " 个工作区", m.wsCount + " workspace" + (m.wsCount === 1 ? "" : "s"))) + "</div>" +
-      "</div>" +
-      '<p class="muted" style="font-size:12.5px;line-height:1.65;margin:0 0 12px">' + esc(L("只会删除项目分组记录，绝不会修改或删除项目原始目录、仓库目录或远程仓库。", "Only the project grouping in AetherFS is removed. Project folders, origin repos, and remotes are never touched.")) + "</p>" +
-      '<div class="card card-pad" style="margin-bottom:12px">' +
-        '<div style="font-size:13px;font-weight:600;margin-bottom:6px">' + esc(L("仅删除项目分组（保留下属工作区为独立工作区）", "Remove project grouping only (keep workspaces as standalone)")) + "</div>" +
-        '<div class="muted" style="font-size:12px;line-height:1.5">' + esc(L("默认安全模式：下属工作区不会被删除，会自动脱离项目继续保留。", "Safe default: child workspaces stay intact and become standalone.")) + "</div>" +
-        (m.wsCount > 0
-          ? '<label class="check-row" for="mdp_delete_ws" style="margin-top:12px"><input type="checkbox" id="mdp_delete_ws" ' + (m.deleteWorkspaces ? "checked" : "") + (m.busy ? " disabled" : "") + "><span>" + esc(L("同时删除该项目下的全部 " + m.wsCount + " 个工作区", "Also delete all " + m.wsCount + " workspace(s) under this project")) + "</span></label>"
-          : "") +
-      "</div>";
+    const scope=m.deleteWorkspaces
+      ? L("将永久删除项目和全部 "+m.wsCount+" 个工作区，包括本区存档、定稿及发布记录。","Permanently delete this project and all "+m.wsCount+" workspaces, including local checkpoints, deliveries and publications.")
+      : L("只解除项目分组。下属工作区及历史会作为独立工作区保留。","Remove only the grouping. Workspaces and their history remain available independently.");
+    let body='<strong>'+esc(m.name)+'</strong>' +
+      (m.wsCount>0 ? '<label class="check-row" style="margin:12px 0"><input type="checkbox" id="mdp_delete_ws" '+
+        (m.deleteWorkspaces?"checked ":"")+(m.busy?"disabled":"")+'><span>'+
+        esc(L("同时删除全部 "+m.wsCount+" 个工作区","Also delete all "+m.wsCount+" workspaces"))+'</span></label>' : "") +
+      '<p class="retention-scope" data-delete-scope>'+esc(scope)+'</p>';
+    if (m.stale) body+='<p role="alert">'+esc(L("项目范围或内容已变化，请重新核对。","The scope or contents changed. Review again."))+'</p>';
+    if (m.preflightLoading) body+='<p role="status">'+esc(L("正在核对影响范围…","Checking the affected items…"))+'</p>';
+    if (m.preflight?.asset_count) body+='<p role="alert">'+esc(L("项目仍有 "+m.preflight.asset_count+" 份共享素材，无法删除。请先检查项目素材库及历史引用。","This project still owns "+m.preflight.asset_count+" shared assets. Review the library and historical references first."))+'</p>';
+    if (m.preflight?.repositories?.length) body+='<p class="muted" style="overflow-wrap:anywhere">'+esc(L("将移除的仓库登记 ","Repository registrations to remove ")+m.preflight.repositories.map(r=>r.rel_path).join(", "))+'</p>';
     if (m.deleteWorkspaces) {
-      if (m.stale) body += '<p role="alert">' + esc(L("项目范围或内容已变化，请重新核对。","The scope or contents changed. Review again.")) + '</p>';
-      if (m.preflightLoading) body += '<p role="status">' + esc(L("正在逐个核对工作区…", "Checking each workspace…")) + '</p>';
-      if (m.preflight?.asset_count) body += '<p role="alert">' + esc(L("项目仍有共享素材，不能删除。","This project still owns shared assets.")) + '</p>';
-      if (m.preflight?.repositories?.length) body += '<p>'+esc(L("将移除的仓库登记 ","Repository registrations to remove ")+m.preflight.repositories.map(r=>r.rel_path).join(", "))+'</p>';
       if (m.preflight?.workspaces?.some(w=>!w.verification_complete)) body += '<p role="alert">'+esc(L("部分工作区未完整核验，请先检查这些目录。","Review incomplete scans before removal."))+'</p>';
       for (const w of m.preflight?.workspaces || []) {
         body += '<section class="retention-scope"><strong>' + esc(w.name) + '</strong> · <code>' + esc(w.ws_id) + '</code><p class="muted">' +
@@ -1550,10 +1583,6 @@ function renderModalInner(root, m) {
     if (m.needForce) {
       body += '<label class="check-row"><input id="mdp_forceAck" type="checkbox" ' + (m.forceAck ? "checked" : "") + '><span>' +
         esc(L("确认永久清除以上所有工作区、存档和定稿，包括没有独立副本的内容。","Permanently remove every listed workspace, checkpoint and delivery, including local-only work.")) + '</span></label>';
-      body += '<div class="alert alert-amber" style="margin-bottom:12px"><div class="alert-body">' +
-        '<div class="alert-title">' + esc(L("部分下属工作区有未保存改动", "Some child workspaces have unsaved changes")) + "</div>" +
-        '<div style="font-size:12px;margin-top:4px;line-height:1.6;white-space:pre-wrap">' + esc(m.unsavedMessage || L("强制删除会永久清除这些工作区副本中的未保存改动。", "Force deleting permanently removes unsaved changes in these workspace copies.")) + "</div>" +
-      "</div></div>";
     }
     if (m.busyConflict) {
       body += '<div class="alert alert-amber" style="margin-bottom:12px"><div class="alert-body">' +
@@ -1564,7 +1593,7 @@ function renderModalInner(root, m) {
     body += renderInlineError(m.error, L("删除项目失败", "Could not delete project"));
     const confirmLabel = m.needForce
       ? L("仍然彻底删除", "Delete Permanently Anyway")
-      : (m.deleteWorkspaces ? L("删除项目及所选工作区", "Delete Project & Workspaces") : L("仅删除项目分组", "Remove Project Grouping"));
+      : (m.deleteWorkspaces ? L("删除项目和全部工作区", "Delete Project & All Workspaces") : L("仅删除项目分组", "Remove Project Grouping"));
     const foot = '<span class="muted" style="font-size:12px">' + esc(L("原目录与远程仓库不受影响", "Original folders & remotes stay safe")) + '</span><div style="display:flex;gap:8px;flex-wrap:wrap">' +
       '<button class="btn" data-action="close-modal" ' + (m.busy ? "disabled" : "") + ">" + esc(t("cancel")) + "</button>" +
       '<button class="btn ' + (m.needForce || m.deleteWorkspaces ? "btn-danger-solid" : "btn-danger") + '" data-action="submit-delete-project" ' + (!canRemoveProject(m) ? "disabled" : "") + ">" + icon("trash", 14) + "<span>" + esc(m.busy ? L("正在删除…", "Deleting…") : confirmLabel) + "</span></button></div>";

@@ -254,9 +254,20 @@ function renderSidebarTree() {
   const pending = (state.status?.pending_deletions || []).map(b => {
     const label = b.status==="needs_review" ? L("需要核对", "Review required") :
       b.committed ? L("已提交，待清理", "Committed, cleanup pending") : L("尚未提交", "Not committed");
+    const itemRow = item => {
+      const issue=item.issue;
+      const labels={pending:L("等待处理","Pending"),staged:L("已暂移","Staged"),restored:L("已还原","Restored"),
+        cleaned:L("已清理","Cleaned"),pending_cleanup:L("待清理","Pending cleanup"),needs_review:L("需核对","Review")};
+      const reasons={identity_changed:L("目录身份不一致","Directory replaced"),content_changed:L("内容已变化","Contents changed"),
+        legacy_unverified:L("旧记录缺少内容摘要","Missing legacy digest"),database_write_failed:L("无法保存进度","Could not save progress"),
+        filesystem_error:L("文件操作失败","File operation failed")};
+      const where = !issue ? "" : '<p>'+esc((issue.stage==="restore"?L("还原","Restore"):L("清理","Cleanup"))+" · "+
+        (reasons[issue.reason] || issue.reason))+'</p><code>'+esc(issue.original || "—")+'</code><br><code>'+esc(issue.quarantine || "—")+'</code>';
+      return '<li>'+esc(item.ws_id+" · "+(labels[item.progress] || item.progress))+where+'</li>';
+    };
     return '<details class="retention-group" style="font-size:12px;margin:0 12px"><summary>'+esc(b.name+" · "+label)+'</summary>'+
       '<p>'+esc(b.committed ? L("项目记录已移除。","Project records removed.") : L("项目记录仍保留。","Project records retained."))+'</p>'+
-      '<code>'+esc(b.batch_id)+'</code><ul>'+b.items.map(item=>'<li>'+esc(item.ws_id+" · "+item.progress)+'</li>').join("")+'</ul>'+
+      '<code>'+esc(b.batch_id)+'</code><ul>'+b.items.map(itemRow).join("")+'</ul>'+
       '<p>'+esc(L("核对后用 afs repair 继续恢复。","Review the batch before running afs repair."))+'</p></details>';
   });
   document.getElementById("sidebarTree").innerHTML = pending.join("") + blocks.join("");
