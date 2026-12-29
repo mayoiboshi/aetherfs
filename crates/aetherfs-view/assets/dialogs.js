@@ -792,6 +792,7 @@ function removalEvidence(pf) {
   if (!pf) return "";
   const groups = new Map();
   const labels = {
+    git_local_file:L("仅在本区的 Git 配置或文件","Local Git metadata"),
     source_changed:L("来源已移走或已改写的文件","Original files moved or changed"),
     inherited_ref:L("来源不再保留的引用","Inherited refs no longer retained by the source"),
     git_ref:L("仅在本区可达的提交或引用", "Local-only commits and refs"),
@@ -912,6 +913,10 @@ async function fetchProjectDeletion(m) {
     m.wsCount = check.workspaces.length;
     m.busyConflict = check.busy;
     m.needForce = check.requires_force;
+    if (m.stale) {
+      const status=await apiFetch("/api/activity").catch(()=>null);
+      if (status && m.request===seq) {state.status=status;renderSidebar();}
+    }
   } catch(err) {
     if (state.modal !== m || m.request !== seq) return;
     m.error = err;
@@ -1507,7 +1512,7 @@ function renderModalInner(root, m) {
       body += '<div class="alert alert-blue" role="status" style="margin-bottom:12px"><div class="alert-body">' + esc(L("正在检查工作区是否有未保存改动或正在运行的会话…", "Checking for unsaved changes and active sessions…")) + "</div></div>";
     } else if (m.preflightError) {
       body += renderInlineError(m.preflightError, L("无法完成删除前检查", "Could not run pre-delete check")) +
-        '<p class="muted" style="font-size:12px">为保护数据安全，检查失败时暂不可删除工作区。请关闭后重试。</p>';
+        '<p class="muted" style="font-size:12px">检查未完成，暂不可删除工作区。</p>';
     } else if (isBusyState) {
       const sess = pf && pf.running_session;
       const sessInfo = sess
@@ -1590,7 +1595,9 @@ function renderModalInner(root, m) {
         '<div style="font-size:12px;margin-top:4px;line-height:1.6">' + esc(L("有 Agent 或操作正在使用该项目下的工作区，请等待运行结束后再删除。", "An agent or operation is using a workspace in this project. Please wait for it to finish.")) + "</div>" +
       "</div></div>";
     }
-    body += renderInlineError(m.error, L("删除项目失败", "Could not delete project"));
+    const checkError=m.error && !m.preflight;
+    body += renderInlineError(m.error,checkError ? L("未能完成删除前检查","Preflight failed") :
+      L("请核对项目处理结果", "Review the outcome"),checkError ? "retry-project-preflight" : null);
     const confirmLabel = m.needForce
       ? L("仍然彻底删除", "Delete Permanently Anyway")
       : (m.deleteWorkspaces ? L("删除项目和全部工作区", "Delete Project & All Workspaces") : L("仅删除项目分组", "Remove Project Grouping"));
@@ -1776,14 +1783,14 @@ function renderModalInner(root, m) {
       renderInlineError(m.error, L("删除未完成", "Could not delete item"), null) +
       '<div style="font-weight:600;font-size:13.5px;margin-bottom:6px" class="mono">' + esc("inputs/" + m.relPath) + "</div>" +
       '<p class="muted" style="font-size:12.5px;line-height:1.65;margin:0">' +
-        esc(L("只会删除当前工作区 inputs/ 内的副本，绝不会删除原始文件。原文件仍在原位置完好保留，随时可以重新导入。", "Only deletes the copy inside this workspace's inputs/ folder. Your original files are never deleted or modified and can be re-imported anytime.")) +
+        esc(L("将删除当前工作区 inputs/ 下的这项内容。尚未核实外部是否有副本，请先另存需要保留的内容。", "This item will be removed from the workspace inputs/ folder. Save anything you need elsewhere. No external copy has been verified.")) +
       "</p>";
-    const foot = '<span class="muted" style="font-size:12px">' + esc(L("原始文件不受影响", "Original files stay safe")) + '</span>' +
+    const foot = '<span class="muted" style="font-size:12px">' + esc(L("仅限本区 inputs/", "Local inputs/ only")) + '</span>' +
       '<div style="display:flex;gap:8px">' +
         '<button type="button" class="btn" data-action="close-modal" ' + (m.busy ? "disabled" : "") + ">" + esc(t("cancel")) + "</button>" +
-        '<button type="button" class="btn btn-danger" data-action="submit-delete-input" ' + (m.busy ? "disabled" : "") + ">" + icon("trash", 13) + "<span>" + esc(m.busy ? L("正在删除…", "Deleting…") : L("确认删除副本", "Delete Copy")) + "</span></button>" +
+        '<button type="button" class="btn btn-danger" data-action="submit-delete-input" ' + (m.busy ? "disabled" : "") + ">" + icon("trash", 13) + "<span>" + esc(m.busy ? L("正在删除…", "Deleting…") : L("确认删除", "Delete")) + "</span></button>" +
       "</div>";
-    root.innerHTML = modalShell(L("从素材区移除副本？", "Remove copy from Inputs?"), L("安全确认 · 不动原始文件", "Safety confirmation · originals stay safe"), body, foot);
+    root.innerHTML = modalShell(L("删除本区素材？", "Delete local input?"), L("请确认位置和留存情况", "Check the path and any backups"), body, foot);
     return;
   }
 

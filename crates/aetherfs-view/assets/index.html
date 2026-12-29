@@ -344,8 +344,8 @@ async function ensureOverviewAssetsLoaded(force) {
   if (!force && (oa.loading || oa.wsId === wsId)) return;
   const seq = ++overviewAssetsSeq;
   oa.loading = true;
-  const reuseArt = state.artifactsView && state.artifactsView.tree && state.artifactsView.tree.root === "artifacts" && state.artifactsView.loadedKey && state.artifactsView.loadedKey.indexOf(wsId + ":") === 0;
-  const reuseDocs = state.docsView && state.docsView.tree && state.docsView.tree.root === "docs" && state.docsView.loadedKey && state.docsView.loadedKey.indexOf(wsId + ":") === 0;
+  const reuseArt = !force && !state.artifactsView?.stale && state.artifactsView && state.artifactsView.tree && state.artifactsView.tree.root === "artifacts" && state.artifactsView.loadedKey && state.artifactsView.loadedKey.indexOf(wsId + ":") === 0;
+  const reuseDocs = !force && !state.docsView?.stale && state.docsView && state.docsView.tree && state.docsView.tree.root === "docs" && state.docsView.loadedKey && state.docsView.loadedKey.indexOf(wsId + ":") === 0;
   try {
     const [sess, art, docs] = await Promise.all([
       apiFetch("/api/workspaces/" + encodeURIComponent(wsId) + "/sessions").catch(() => ({ sessions: [] })),
@@ -354,6 +354,7 @@ async function ensureOverviewAssetsLoaded(force) {
     ]);
     if (seq !== overviewAssetsSeq || state.selectedWsId !== wsId) return;
     oa.wsId = wsId;
+    oa.loadFailed = !art || !docs;
     oa.sessions = (sess && Array.isArray(sess.sessions)) ? sess.sessions : [];
     oa.artifactsTree = art || { files: [], counts: {}, total_count: 0 };
     oa.docsTree = docs || { files: [], counts: {}, total_count: 0 };
@@ -549,6 +550,7 @@ function localizeError(err) {
   if (typeof err === "string") return err.trim() || t("loadFailed");
   if (!err) return t("loadFailed");
   if (err.isNetworkError || err.network) {
+    if (err.readOnly) return L("读取失败。请检查本地服务并重新加载。","Could not load data. Check the local service and reload.");
     return L(
       "本地服务未响应，操作结果尚未确认。连接恢复后请刷新并核对记录，再决定是否重试。",
       "Local service unavailable. Refresh and check the result before retrying."
@@ -688,6 +690,7 @@ function localizeError(err) {
       : "The workspace or destination state does not match what this action expects. Refresh or run preview again.";
   }
   if (err.status >= 500 || (typeof err.status === "number" && err.status >= 400 && msg.startsWith("HTTP "))) {
+    if (err.readOnly) return L("数据读取失败，请重新加载。","Could not load data. Please reload.");
     const base = isZh
       ? "本地服务未能确认操作结果。请刷新并查看操作记录，避免重复执行。"
       : "The service could not confirm the outcome. Refresh and check the recorded state before retrying.";
@@ -794,6 +797,7 @@ function renderInlineError(err, titleText, retryAction) {
 
 async function apiFetch(path, opts) {
   const options = opts || {};
+  const readOnly = ["GET","HEAD"].includes((options.method || "GET").toUpperCase());
   const headers = Object.assign({}, options.headers || {});
   if (state.token) headers["Authorization"] = "Bearer " + state.token;
   if (options.body !== undefined && options.body !== null && !headers["Content-Type"]) {
@@ -804,6 +808,7 @@ async function apiFetch(path, opts) {
     res = await fetch(path, Object.assign({}, options, { headers, credentials: "same-origin" }));
   } catch (_) {
     const e = new Error(t("loadFailed"));
+    e.readOnly = readOnly;
     e.network = true;
     e.isNetworkError = true;
     throw e;
@@ -817,6 +822,7 @@ async function apiFetch(path, opts) {
   }
   if (!res.ok) {
     const err = new Error("HTTP " + res.status);
+    err.readOnly = readOnly;
     err.status = res.status;
     err.data = (data && typeof data === "object") ? data : { message: typeof data === "string" ? data : "" };
     if (res.status === 401 && !options.keepAuthState && path.indexOf("/api/auth/") !== 0) {
@@ -1107,7 +1113,7 @@ async function submitDeleteInput() {
     state.inputsView.tree = null;
     state.status = await apiFetch("/api/activity").catch(() => state.status);
     await ensureFolderTreeLoaded("inputsView", true);
-    toast(L("已从 inputs/ 删除副本（原始文件不受影响）", "Removed copy from inputs/ (original files untouched)"), "success");
+    toast(L("已从本区 inputs/ 移除", "Removed from local inputs/"), "success");
   } catch (err) {
     if (state.modal !== m) return;
     m.busy = false;
@@ -1455,12 +1461,13 @@ async function refreshAll(isAuto) {
             else if (state.activeTab === "code") ensureCodeTreeLoaded();
             else if (state.activeTab === "docs") ensureDocsTreeLoaded();
             else if (state.activeTab === "history") loadArtifactVersions();
-          } else {
-            // Keep current tab on refresh, update code tree if needed
-            if (state.activeTab === "code" && state.codeView.tree) {
-              state.codeView.loadedKey = null;
-              ensureCodeTreeLoaded(true);
+          } else if (!isAuto) {
+            // Invalidate inactive tabs without rereading every directory.
+            for (const key of ["docsView","inputsView","artifactsView","codeView"]) {
+              if (state[key]) state[key].stale=true;
             }
+            state.overviewAssets.wsId=null;
+            state.previewCache={};
           }
         } catch (err) {
           if (state.selectedWsId !== targetId) return;
@@ -1475,27 +1482,41 @@ async function refreshAll(isAuto) {
       state.contextResp = null;
     }
     let fresh=true;
-    if (!isAuto && state.activeTab==="history" && state.histDiffOpen && (state.diffReport || state.diffError || state.diffLoading)
+    const viewed=state.selectedWsId, tab=state.activeTab;
+    if (!isAuto && tab==="history" && state.histDiffOpen && (state.diffReport || state.diffError || state.diffLoading)
         && (!state.diffTo || state.diffTo==="live" || !state.diffFrom)) {
       fresh=await runDiff();
     }
     render();
-    if (!isAuto && fresh && !state.workspaceError) toast(t("refreshed"), "success");
-
-    if (state.selectedWsId && state.detailResp) {
-      if (state.activeTab === "deliveries") {
-        if (state.selectedDeliveryId) ensureDeliveryDetailLoaded(true);
+    if (viewed && loadedWorkspace(viewed)) {
+      const view={docs:"docsView",inputs:"inputsView",deliveries:"artifactsView",code:"codeView"}[tab];
+      const manual=!isAuto && !firstLoad;
+      if (tab==="deliveries") {
+        if (state.selectedDeliveryId) await ensureDeliveryDetailLoaded(true);
+        if (!loadedWorkspace(viewed) || state.activeTab!==tab) return;
         if (state.selectedFile) {
-          delete state.previewCache[state.selectedWsId + ":" + state.selectedFile + ":" + (state.draftPreviewPublished ? "pub" : "draft")];
-          loadFilePreview(state.selectedFile);
+          delete state.previewCache[viewed + ":" + state.selectedFile + ":" + (state.draftPreviewPublished ? "pub" : "draft")];
+          await loadFilePreview(state.selectedFile);
+          if (state.previewError) fresh=false;
         }
-      } else if (state.activeTab === "history") {
-        loadArtifactVersions();
+      } else if (tab==="history") {
+        await loadArtifactVersions();
+        if (state.artifactVersionsError) fresh=false;
+      } else if (manual && tab==="task") {
+        await ensureOverviewAssetsLoaded(true);
+        if (state.overviewAssets.loadFailed) fresh=false;
+      } else if (manual && tab==="space") {
+        await loadLedger();
+        if (state.ledgerError) fresh=false;
       }
-      if (state.activeTab === "docs") ensureDocsTreeLoaded();
-      if (state.activeTab === "inputs") ensureFolderTreeLoaded("inputsView");
-      if (state.activeTab === "deliveries") ensureFolderTreeLoaded("artifactsView");
+      if (!loadedWorkspace(viewed) || state.activeTab!==tab) return;
+      if (view) {
+        if (view==="codeView") await ensureCodeTreeLoaded(manual);
+        else await ensureFolderTreeLoaded(view,manual);
+        if (state[view].error || state[view].fileError) fresh=false;
+      }
     }
+    if (!isAuto && fresh && !state.workspaceError && state.selectedWsId===viewed && state.activeTab===tab) toast(t("refreshed"), "success");
   } catch (err) {
     if (err && err.status === 401) {
       state.authed = false;
@@ -2691,6 +2712,10 @@ document.addEventListener("click", async ev => {
   if (openDelWsBtn) { openDeleteWsModal(openDelWsBtn.dataset.wsId || ""); return; }
   if (target.closest('[data-action="submit-delete-ws"]')) { await submitDeleteWorkspace(false); return; }
   if (target.closest('[data-action="force-delete-ws"]')) { await submitDeleteWorkspace(true); return; }
+  if (target.closest('[data-action="retry-project-preflight"]') && state.modal?.kind==="deleteProject") {
+    await fetchProjectDeletion(state.modal);
+    return;
+  }
   if (target.closest('[data-action="submit-delete-project"]')) { if (state.modal) submitDeleteProject(state.modal.needForce); return; }
 
   if (target.closest('[data-action="open-latest-apply"]')) {

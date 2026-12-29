@@ -82,7 +82,9 @@ async function ensureCodeTreeLoaded(force) {
   }
   const sourceKey = cv.sourceKind === "delivery" ? "delivery:" + cv.sourceDeliveryId : "live";
   const key = state.selectedWsId + ":" + sourceKey + ":" + cv.filterMode;
-  if (cv.loading && cv.loadingKey === key) return;
+  force = !!force || !!cv.stale;
+  if (!force && cv.loading && cv.loadingKey === key) return;
+  cv.stale=false;
   if (cv.tree && cv.loadedKey === key && !force && !cv.loading) return;
   if (cv.loadedKey !== key) {
     cv.tree = null;
@@ -443,7 +445,9 @@ async function ensureFolderTreeLoaded(viewKey, force) {
   const wsId = state.selectedWsId;
   const root = dv.root;
   const key = wsId + ":" + root;
-  if (dv.loading && dv._loadingKey === key) return;
+  force = !!force || !!dv.stale;
+  if (!force && dv.loading && dv._loadingKey === key) return;
+  dv.stale=false;
   if (!force && dv.tree && dv.loadedKey === key) return;
   if (dv.loadedKey !== key) {
     dv.tree = null;
@@ -464,8 +468,9 @@ async function ensureFolderTreeLoaded(viewKey, force) {
     const files = tree.files || [];
     const stillExists = dv.selectedPath && files.some(f => f.rel_path === dv.selectedPath);
     if (stillExists && (force || !dv.file)) {
-      await selectFolderFile(viewKey, dv.selectedPath);
+      await selectFolderFile(viewKey, dv.selectedPath, true);
     } else if (!stillExists) {
+      dv.fileError = null;
       const readable = files.find(f => f.kind === "markdown") || files.find(f => f.kind !== "binary") || files[0];
       if (readable) {
         dv.selectedPath = readable.rel_path;
@@ -481,6 +486,8 @@ async function ensureFolderTreeLoaded(viewKey, force) {
   } catch (err) {
     if (seq !== state[seqKey] || state[viewKey] !== dv) return;
     dv.error = err;
+    dv.tree=null;
+    dv.file=null;
   } finally {
     if (seq === state[seqKey] && state[viewKey] === dv) {
       dv.loading = false;
@@ -493,7 +500,7 @@ async function ensureFolderTreeLoaded(viewKey, force) {
 
 function ensureDocsTreeLoaded(force) { return ensureFolderTreeLoaded("docsView", force); }
 
-async function selectFolderFile(viewKey, relPath) {
+async function selectFolderFile(viewKey, relPath, keepMode=false) {
   const dv = state[viewKey];
   if (!dv || !relPath || !state.selectedWsId) return;
   const wsId = state.selectedWsId;
@@ -503,7 +510,7 @@ async function selectFolderFile(viewKey, relPath) {
   dv.fileLoading = true;
   dv.fileError = null;
   dv.file = null;
-  dv.viewMode = "rendered";
+  if (!keepMode) dv.viewMode = "rendered";
   const seqKey = "_" + viewKey + "FileSeq";
   const seq = (state[seqKey] = (state[seqKey] || 0) + 1);
   refreshCurrentView();
