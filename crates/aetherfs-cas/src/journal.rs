@@ -119,30 +119,34 @@ impl JournalStore {
         self.dir.join(format!("{op_id}.json"))
     }
 
-    fn rollback_marker(&self, id:&str)->PathBuf {
-        self.dir.join(format!(".rollback-{}.pending",crate::hash_bytes(id.as_bytes())))
+    fn pending_marker(&self,id:&str)->PathBuf{
+        self.dir.join(format!(".workspace-{}.pending",crate::hash_bytes(id.as_bytes())))
     }
 
-    /// New journals maintain one small marker per pending swap. Import any
-    /// unfinished journals written by older builds on first use only.
-    pub fn pending_rollback(&self,id:&str)->Result<bool,CasError>{
-        let initialized=self.dir.join(".rollback-index-v6");
+    /// Markers share the lifecycle lease. Index older unfinished journal
+    /// records once, without scanning the full log on each checkpoint.
+    pub fn pending_workspace_op(&self,id:&str)->Result<Option<JournalOp>,CasError>{
+        let initialized=self.dir.join(".workspace-index-v6");
         if !initialized.try_exists().map_err(|e|CasError::io(&initialized,e))? {
             for entry in self.list_for_gc()? {
-                if entry.op==JournalOp::Rollback && !entry.phase.is_terminal()
-                    && let Some(ws)=entry.db_row_id.as_deref() {
-                    atomic_write_file(&self.rollback_marker(ws),entry.op_id.as_bytes())?;
+                if matches!(entry.op,JournalOp::Rollback|JournalOp::DeleteWorkspace)
+                    && !entry.phase.is_terminal() && let Some(ws)=entry.db_row_id.as_deref(){
+                    atomic_write_file(&self.pending_marker(ws),entry.op_id.as_bytes())?;
                 }
             }
             atomic_write_file(&initialized,b"6\n")?;
         }
-        let marker=self.rollback_marker(id);
-        match fs::read_to_string(&marker) {
-            Ok(op) if op.is_empty() || op.contains('/') || op.contains("..") => Ok(true),
-            Ok(op)=>Ok(self.read(&op)?.is_none_or(|j|!j.phase.is_terminal())),
-            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),
-            Err(e)=>Err(CasError::io(marker,e))
+        let marker=self.pending_marker(id);
+        let op=match fs::read_to_string(&marker) {
+            Ok(op)=>op,
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+            Err(e)=>return Err(CasError::io(marker,e))
+        };
+        if op.is_empty() || op.contains('/') || op.contains(".."){
+            return Err(CasError::Journal("Invalid workspace operation marker".into()));
         }
+        let journal=self.read(&op)?.ok_or_else(||CasError::Journal("Missing workspace operation record".into()))?;
+        Ok((!journal.phase.is_terminal()).then_some(journal.op))
     }
 
     /// Persists the recovery decision before a directory can be swapped.
@@ -160,8 +164,8 @@ impl JournalStore {
         entry.updated_at = now_rfc3339();
         let bytes = serde_json::to_vec_pretty(entry)?;
         atomic_write_file(&self.path_for(&entry.op_id), &bytes)?;
-        if entry.op==JournalOp::Rollback && let Some(id)=entry.db_row_id.as_deref() {
-            let marker=self.rollback_marker(id);
+        if matches!(entry.op,JournalOp::Rollback|JournalOp::DeleteWorkspace) && let Some(id)=entry.db_row_id.as_deref() {
+            let marker=self.pending_marker(id);
             if !entry.phase.is_terminal() {
                 atomic_write_file(&marker,entry.op_id.as_bytes())?;
             } else if fs::read_to_string(&marker).ok().as_deref()==Some(entry.op_id.as_str()) {
@@ -397,6 +401,10 @@ pub(crate) fn repair_with_db(
                         preserve_replacement(root, saved, &mut report)?;
                     } else if !root.is_dir() {
                         return Err(missing());
+                    }
+                    let conflict=saved.with_extension("uncommitted");
+                    if conflict.symlink_metadata().is_ok(){
+                        entry.preserved=Some(conflict);
                     }
                     entry.phase = JournalPhase::RolledBack;
                 }
@@ -673,11 +681,13 @@ pub(crate) fn repair_with_db(
             }
             JournalOp::DeleteWorkspace => {
                 let committed = match (db, entry.db_row_id.as_deref()) {
-                    (Some(db), Some(id)) => db.deletion_committed(id, &entry.op_id)?
-                        || db.get_workspace(id)?.is_none(),
+                    (Some(db), Some(id)) => db.deletion_committed(id, &entry.op_id)?,
                     _ => false,
                 };
                 if entry.phase < JournalPhase::Committed && !committed {
+                    if let (Some(db),Some(id))=(db,entry.db_row_id.as_deref()) && db.get_workspace(id)?.is_none(){
+                        return Err(CasError::Journal("Missing workspace without a matching deletion decision. Inspect the quarantine.".into()));
+                    }
                     // Older journals could miss the rename destination. Never discard an
                     // ambiguous quarantine or silently close a missing workspace.
                     if entry.quarantine_path.is_none()
@@ -732,13 +742,20 @@ pub(crate) fn repair_with_db(
                         Ok("rolled_back")
                     }
                 } else {
-                    if let Some(q) = &entry.quarantine_path {
-                        remove_any(q)?;
+                    if let (Some(db),Some(ws_id))=(db,entry.db_row_id.as_deref())
+                        && entry.original_tree.is_some() && db.get_workspace(ws_id)?.is_some(){
+                        return Err(CasError::Journal("A later workspace has this ID. Check the original deletion receipt.".into()));
+                    }
+                    if let Some(q) = &entry.quarantine_path
+                        && let Some(conflict)=finish_saved_tree(q,entry.original_tree.as_ref())? {
+                        report.warnings.push(format!("Retained changed workspace at {}",conflict.display()));
+                        entry.preserved=Some(conflict);
                     }
                     for temp in &entry.temp_paths {
                         remove_any(temp)?;
                     }
-                    if let (Some(db), Some(ws_id)) = (db, entry.db_row_id.as_deref()) {
+                    if let (Some(db), Some(ws_id)) = (db, entry.db_row_id.as_deref())
+                        && entry.original_tree.is_none(){
                         db.delete_workspace(ws_id)?;
                     }
                     cleanup_delete_ws_sidecars(home, &entry);

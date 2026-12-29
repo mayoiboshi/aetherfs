@@ -263,7 +263,7 @@ impl WorkspaceManager {
                 self.store.db().insert_workspace_repo(&wr)?;
             }
 
-            self.record_import(&ws_id, Some(&src_ws.ws_id))?;
+            self.record_import(&ws_id, Some(&src_ws.ws_id),None)?;
             self.insert_snapshot_copy(
                 &ws_id,
                 snap_id,

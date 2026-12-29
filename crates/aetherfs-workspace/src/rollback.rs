@@ -659,19 +659,40 @@ impl WorkspaceManager {
             }
             let _ = remove_tree_force(&staging_root);
             journal.phase = JournalPhase::RolledBack;
-            let _ = journals.write(&mut journal);
+            journals.write(&mut journal)?;
+            if let Some(path) = journal.preserved {
+                return Err(WorkspaceError::PolicyRefusal{
+                    code:"ROLLBACK_RESTORED",
+                    message:format!("Original workspace restored. Interrupted replacement retained at {}: {e}",path.display()),
+                    recovery:"Review both directories before proceeding. The retained copy is excluded from GC.".into(),
+                    next_command:Some(format!("afs rollback --ws {ws_id} --history --json")),
+                });
+            }
             return Err(e);
         }
 
-        observe("committed")?;
-        journal.phase = JournalPhase::Committed;
-        journals.write(&mut journal)?;
-        journal.preserved =
-            aetherfs_cas::finish_saved_tree(&q_path, journal.original_tree.as_ref())?;
-        fsync_dir(&home.quarantine_dir())?;
-        self.refresh_index_md(ws_id)?;
-        journal.phase = JournalPhase::Completed;
-        journals.write(&mut journal)?;
+        let finish = (|| -> Result<(), WorkspaceError> {
+            observe("committed")?;
+            journal.phase = JournalPhase::Committed;
+            journals.write(&mut journal)?;
+            journal.preserved =
+                aetherfs_cas::finish_saved_tree(&q_path, journal.original_tree.as_ref())?;
+            fsync_dir(&home.quarantine_dir())?;
+            self.refresh_index_md(ws_id)?;
+            journal.phase = JournalPhase::Completed;
+            journals.write(&mut journal)?;
+
+            Ok(())
+        })();
+        if let Err(e) = finish {
+            return Err(WorkspaceError::PolicyRefusal {
+                code: "ROLLBACK_COMMITTED",
+                message: format!("Restored {target_snap_id}. Cleanup is incomplete: {e}"),
+                recovery: "Do not start another rollback. Review the receipt, then run afs repair."
+                    .into(),
+                next_command: Some(format!("afs rollback --ws {ws_id} --history --json")),
+            });
+        }
 
         Ok(RollbackResult {
             ws_id: ws_id.to_string(),

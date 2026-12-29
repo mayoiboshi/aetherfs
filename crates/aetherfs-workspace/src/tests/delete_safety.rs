@@ -771,3 +771,116 @@ fn review_only_exact_independent_dirty_delivery_covers_a_historical_draft(){
         assert!(mgr.workspace_delete_preflight(id).unwrap().requires_force);
     }
 }
+
+#[test]
+fn second_review_plain_sources_remain_real_including_original_scaffold_names() {
+    for file in ["STATUS.md","draft"] {
+        let (tmp,_,mgr)=setup();
+        let source=tmp.path().join("input");
+        fs::create_dir(&source).unwrap();
+        let path=source.join(file);
+        fs::write(&path,"only").unwrap();
+        let w=mgr.spawn(SpawnRequest{source:SpawnSource::Dir{source_dir:source},..Default::default()}).unwrap();
+        let id=&w.workspace.ws_id;
+        let snap=mgr.checkpoint(id,None).unwrap().snapshot.snap_id;
+        let child=mgr.fork(&snap,None,Default::default()).unwrap();
+        let ok=mgr.workspace_delete_preflight(id).unwrap();
+        assert!(ok.can_delete_directly,"{ok:?}");
+        fs::write(path,"lost").unwrap();
+        let check=mgr.workspace_delete_preflight(id).unwrap();
+        assert!(check.risks.iter().any(|r|r.kind=="source_changed" && r.path==file));
+        assert_eq!(mgr.workspace_delete_checked(id,true,Some(&ok.confirmation)).unwrap_err().error_code(),"DELETE_PREFLIGHT_STALE");
+        assert!(mgr.workspace_delete(&child.workspace.ws_id,false).is_err());
+        assert_eq!(fs::read(w.paths.work.join(file)).unwrap(),b"only");
+    }
+}
+
+#[test]
+fn second_review_pending_single_delete_blocks_another_attempt_and_preserves_both_trees() {
+    let (_tmp,home,mgr)=setup();
+    let w=mgr.spawn(Default::default()).unwrap();
+    let id=&w.workspace.ws_id;
+    let op=format!("del-ws-{id}-old");
+    let q=home.quarantine_dir().join(&op);
+    let mut intent=JournalEntry::new(JournalOp::DeleteWorkspace,&op);
+    intent.db_row_id=Some(id.clone());
+    intent.target_path=Some(w.paths.root.clone());
+    intent.quarantine_path=Some(q.clone());
+    intent.original_tree=mgr.workspace_delete_preflight(id).unwrap().seal;
+    intent.phase=JournalPhase::Prepared;
+    mgr.store.journals().unwrap().write(&mut intent).unwrap();
+    fs::rename(&w.paths.root,&q).unwrap();
+    fs::write(q.join("work/late"),b"late").unwrap();
+    fs::create_dir_all(&w.paths.work).unwrap();
+    fs::write(w.paths.work.join("replacement"),b"future").unwrap();
+    drop(mgr);
+    let mgr=WorkspaceManager::open(home.clone()).unwrap();
+    assert_eq!(mgr.workspace_delete_preflight(id).unwrap_err().error_code(),"WORKSPACE_DELETE_PENDING");
+    assert_eq!(mgr.workspace_delete(id,true).unwrap_err().error_code(),"WORKSPACE_DELETE_PENDING");
+    assert_eq!(mgr.checkpoint(id,None).unwrap_err().error_code(),"WORKSPACE_DELETE_PENDING");
+    for _ in 0..2 {
+        assert!(!mgr.store.repair().unwrap().errors.is_empty());
+        assert_eq!(fs::read(q.join("work/late")).unwrap(),b"late");
+        assert_eq!(fs::read(w.paths.work.join("replacement")).unwrap(),b"future");
+    }
+    fs::rename(w.paths.root,home.root().join("retained")).unwrap();
+    assert_eq!(mgr.store.repair().unwrap().restored,1);
+    assert_eq!(fs::read(w.paths.work.join("late")).unwrap(),b"late");
+}
+
+#[test]
+fn second_review_external_export_and_branch_must_survive_staging() {
+    for export in [false,true] {
+        let (tmp,_,mgr)=setup();
+        let p=mgr.project_create(CreateProjectRequest{name:"Evidence".into(),root_path:None,description:None,create_default_workspace:false}).unwrap().project.project_id;
+        let origin=tmp.path().join("repo");
+        init_git_repo(&origin);
+        let w=spawn_git_ws(&mgr,&origin,Some(p.clone()));
+        let id=&w.workspace.ws_id;
+        let target=tmp.path().join("out");
+        if export {
+            fs::write(w.paths.outputs.join("report"),"data").unwrap();
+            mgr.publish(PublishRequest{ws_id:id.clone(),rel_path:"report".into(),title:Some("Title".into()),kind:None,summary:None}).unwrap();
+        }else{
+            git(&w.paths.work,&["commit","--allow-empty","-m","private"]);
+            fs::write(w.paths.work.join("tracked.txt"),b"new").unwrap();
+            git(&w.paths.work,&["commit","-am","new"]);
+        }
+        let d=mgr.delivery_create(DeliveryCreateRequest{ws_id:id.clone(),title:"release".into(),branch:None,summary:None,
+            commit_message:None,evidence:Vec::new()}).unwrap();
+        let did=&d.delivery.delivery_id;
+        let plan=mgr.apply_delivery_dry_run(DeliveryApplyDryRunRequest{delivery_id:did.clone(),
+            branch:(!export).then(||"outside".into()),target_dir:export.then(||target.clone())}).unwrap();
+        mgr.apply_delivery_confirm(did,&plan.plan_id.unwrap()).unwrap();
+        let preview=mgr.project_delete_preflight(&p).unwrap();
+        assert!(preview.can_delete_directly,"{preview:?}");
+        let result=mgr.execute_project_deletion(&p,true,false,Some(&preview.confirmation),|phase,_|{
+            if phase=="before-commit" {
+                if export {fs::rename(&target,tmp.path().join("moved")).unwrap();}
+                else {git(&origin,&["branch","-D","outside"]);}
+            }
+            Ok(())
+        });
+        assert_eq!(result.unwrap_err().error_code(),"PROJECT_DELETE_RESTORED");
+        assert!(w.paths.work.is_dir());
+        assert!(mgr.project_delete_preflight(&p).unwrap().requires_force);
+    }
+}
+
+#[test]
+fn second_review_local_git_notes_in_a_protection_point_are_preserved(){
+    let (tmp,_,mgr)=setup();
+    let origin=tmp.path().join("git");
+    init_git_repo(&origin);
+    let w=spawn_git_ws(&mgr,&origin,None);
+    let id=&w.workspace.ws_id;
+    let before=mgr.checkpoint(id,None).unwrap().snapshot.snap_id;
+    let script=w.paths.work.join(".git/hooks/local-notes.txt");
+    fs::write(&script,b"only here").unwrap();
+    let pre=mgr.workspace_delete_preflight(id).unwrap();
+    assert!(pre.risks.iter().any(|r|r.kind=="git_local_file" && r.path.ends_with("local-notes.txt")));
+    let safety=mgr.rollback(id,&before).unwrap().safety_snapshot_id.unwrap();
+    let check=mgr.workspace_delete_preflight(id).unwrap();
+    assert!(check.risks.iter().any(|r|r.kind=="history_only"&&r.path.contains(&safety)));
+    assert!(mgr.workspace_delete(id,false).is_err());
+}

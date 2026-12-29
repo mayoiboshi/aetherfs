@@ -35,6 +35,17 @@ pub enum BatchStatus {
 pub struct MemberProgress {
     pub ws_id: String,
     pub progress: String,
+    #[serde(default)]
+    pub issue: Option<BatchIssue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchIssue {
+    pub stage: String,
+    pub reason: String,
+    pub original: Option<PathBuf>,
+    pub quarantine: Option<PathBuf>,
+    pub action: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,7 +106,9 @@ struct OwnedPath {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeletionMember {
     ws_id: String,
-    seal: crate::TreeSeal,
+    #[serde(default)]
+    seal: Option<crate::TreeSeal>,
+    #[serde(default)]
     cleanup_started: bool,
     roots: Vec<OwnedPath>,
     links: Vec<OwnedPath>,
@@ -165,7 +178,7 @@ impl DeletionMember {
         }
         Ok(Self {
             ws_id: id.into(),
-            seal,
+            seal: Some(seal),
             cleanup_started: false,
             roots,
             links,
@@ -177,6 +190,7 @@ impl DeletionMember {
 pub struct DeletionBatch {
     receipt: BatchReceipt,
     project_created: String,
+    #[serde(default)]
     repositories: Vec<crate::ProjectRepoRecord>,
     members: Vec<DeletionMember>,
 }
@@ -243,7 +257,12 @@ impl DeletionBatch {
         self.persist(db.connection())
     }
 
-    pub fn commit(&mut self, home: &AetherHome, db: &MetaDb) -> Result<(), CasError> {
+    pub fn commit(
+        &mut self,
+        home: &AetherHome,
+        db: &MetaDb,
+        verify_copies: impl FnOnce() -> bool,
+    ) -> Result<(), CasError> {
         self.validate(home)?;
         // External editors need not hold our lease. Re-read the staged trees
         // after the last rename, outside SQLite's single-writer section.
@@ -252,12 +271,17 @@ impl DeletionBatch {
             if m.roots
                 .first()
                 .is_none_or(|r| r.path != home.workspaces_dir().join(&m.ws_id))
-                || !m.seal.matches(&q)?
+                || !m.seal.as_ref().ok_or_else(ambiguous)?.matches(&q)?
             {
                 return Err(CasError::Journal(
                     "Workspace contents changed after review".into(),
                 ));
             }
+        }
+        if !verify_copies() {
+            return Err(CasError::Journal(
+                "Independent copies changed before commit".into(),
+            ));
         }
         let tx = db.unchecked_transaction()?;
         // Obtain SQLite's writer lease before checking the complete membership.
@@ -335,6 +359,7 @@ impl MetaDb {
                 .map(|m| MemberProgress {
                     ws_id: m.ws_id.clone(),
                     progress: "pending".into(),
+                    issue: None,
                 })
                 .collect(),
             updated_at: now_rfc3339(),
@@ -407,15 +432,23 @@ impl MetaDb {
             if batch.receipt.items[i].progress == done {
                 continue;
             }
+            let mut slot = 0;
+            let mut reason = None;
             let result = (|| -> Result<(), CasError> {
                 if committed {
                     before_cleanup(i)?;
                     if !batch.members[i].cleanup_started {
                         let q = batch.slot(home, i, 0);
                         let member = &batch.members[i];
-                        if identity(&q)?.as_ref() != member.roots.first().map(|r| &r.identity)
-                            || !member.seal.matches(&q)?
-                        {
+                        let Some(seal) = member.seal.as_ref() else {
+                            reason = Some("legacy_unverified");
+                            return Err(ambiguous());
+                        };
+                        if identity(&q)?.as_ref() != member.roots.first().map(|r| &r.identity) {
+                            return Err(ambiguous());
+                        }
+                        if !seal.matches(&q)? {
+                            reason = Some("content_changed");
                             return Err(ambiguous());
                         }
                         batch.members[i].cleanup_started = true;
@@ -424,6 +457,7 @@ impl MetaDb {
                 }
                 let entry = &batch.members[i];
                 for (j, root) in entry.roots.iter().enumerate() {
+                    slot = j;
                     let q = batch.slot(home, i, j);
                     let staged = identity(&q)?;
                     if let Some(pin) = &staged
@@ -460,7 +494,10 @@ impl MetaDb {
                 Ok(())
             })();
             match result {
-                Ok(()) => batch.receipt.items[i].progress = done.into(),
+                Ok(()) => {
+                    batch.receipt.items[i].progress = done.into();
+                    batch.receipt.items[i].issue = None;
+                }
                 Err(err) => {
                     let manual = matches!(err, CasError::Journal(_)) || !committed;
                     let state = if manual {
@@ -468,6 +505,32 @@ impl MetaDb {
                     } else {
                         "pending_cleanup"
                     };
+                    let reason = reason.unwrap_or(match err {
+                        CasError::Journal(_) => "identity_changed",
+                        CasError::Db(_) => "database_write_failed",
+                        _ => "filesystem_error",
+                    });
+                    let original = batch.members[i]
+                        .roots
+                        .get(slot)
+                        .and_then(|r| r.path.strip_prefix(home.root()).ok().map(Path::to_owned));
+                    let quarantine = batch
+                        .slot(home, i, slot)
+                        .strip_prefix(home.root())
+                        .ok()
+                        .map(Path::to_owned);
+                    batch.receipt.items[i].issue = Some(BatchIssue {
+                        stage: if committed { "cleanup" } else { "restore" }.into(),
+                        reason: reason.into(),
+                        original,
+                        quarantine,
+                        action: if manual {
+                            "preserve_and_review"
+                        } else {
+                            "retry_repair"
+                        }
+                        .into(),
+                    });
                     batch.receipt.items[i].progress = state.into();
                     if problem.is_none() || manual {
                         problem = Some((state, batch.members[i].ws_id.clone(), manual));
@@ -504,9 +567,10 @@ impl MetaDb {
             match self.resolve_project_deletion(home, &batch.batch_id, |_| Ok(())) {
                 Ok(r) if r.status == BatchStatus::Completed => report.completed += 1,
                 Ok(r) if r.status == BatchStatus::Restored => report.restored += 1,
-                Ok(r) => report
-                    .errors
-                    .push(format!("{}: {:?}", r.batch_id, r.problem)),
+                Ok(r) => report.errors.push(format!(
+                    "{}: {:?}. Inspect with afs project deletions --id {}",
+                    r.batch_id, r.problem, r.batch_id
+                )),
                 Err(e) => report.errors.push(format!("{}: {e}", batch.batch_id)),
             }
         }

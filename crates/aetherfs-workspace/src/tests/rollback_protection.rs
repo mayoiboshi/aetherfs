@@ -450,3 +450,57 @@ fn review_manual_repo_preview_includes_staged_untracked_and_ignored() {
     assert_eq!(check.ignored, ["repos/manual/ignored"]);
     assert_eq!(check.untracked, ["repos/manual/.gitignore"]);
 }
+
+#[test]
+fn second_review_repair_keeps_conflict_path_in_receipt() {
+    let (_tmp, home, mgr) = setup();
+    let w = mgr.spawn(Default::default()).unwrap();
+    let id = &w.workspace.ws_id;
+    let target = mgr.checkpoint(id, None).unwrap().snapshot.snap_id;
+    fs::write(w.paths.work.join("draft"), "original").unwrap();
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        mgr.execute_rollback(id, &target, None, |phase| {
+            if phase == "swapped" {
+                fs::write(w.paths.work.join("new-note"), "other").unwrap();
+                panic!("interrupted");
+            }
+            Ok(())
+        })
+    }));
+    assert_eq!(mgr.store.repair().unwrap().restored, 1);
+    mgr.store.repair().unwrap();
+    mgr.store.gc(true, false).unwrap();
+    drop(mgr);
+    let mgr = WorkspaceManager::open(home).unwrap();
+    let record = mgr.rollback_history(id).unwrap().remove(0);
+    assert!(!record.committed);
+    assert_eq!(
+        fs::read(record.preserved.unwrap().join("work/new-note")).unwrap(),
+        b"other"
+    );
+    assert_eq!(fs::read(w.paths.work.join("draft")).unwrap(), b"original");
+}
+
+#[test]
+fn second_review_committed_failure_is_reported_as_a_cleanup_issue() {
+    let (_tmp, home, mgr) = setup();
+    let w = mgr.spawn(Default::default()).unwrap();
+    let id = &w.workspace.ws_id;
+    let target = mgr.checkpoint(id, None).unwrap().snapshot.snap_id;
+    fs::write(w.paths.work.join("draft"), "new").unwrap();
+    let err = mgr
+        .execute_rollback(id, &target, None, |phase| {
+            if phase == "committed" {
+                return Err(std::io::Error::from_raw_os_error(28).into());
+            }
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(err.error_code(), "ROLLBACK_COMMITTED");
+    drop(mgr);
+    let mgr = WorkspaceManager::open(home).unwrap();
+    let receipt = mgr.rollback_history(id).unwrap().remove(0);
+    assert!(receipt.committed && !receipt.phase.is_terminal());
+    assert_eq!(mgr.store.repair().unwrap().restored_rollback_ids, [id.clone()]);
+    assert!(mgr.rollback_history(id).unwrap()[0].phase.is_terminal());
+}

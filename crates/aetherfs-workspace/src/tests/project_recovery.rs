@@ -271,6 +271,20 @@ fn review_restore_all_even_if_progress_cannot_be_saved() {
     }).unwrap_err();
     intact(&mgr, &p, &children);
     assert!(err.to_string().contains("del-project-"));
+    assert_eq!(
+        mgr.project_delete_preflight(&p).unwrap_err().error_code(),
+        "PROJECT_DELETE_PENDING"
+    );
+    assert_eq!(
+        mgr.grouping_preflight(&p).unwrap_err().error_code(),
+        "PROJECT_DELETE_PENDING"
+    );
+    assert_eq!(
+        mgr.workspace_delete_preflight(&children[0].workspace.ws_id)
+            .unwrap_err()
+            .error_code(),
+        "PROJECT_DELETE_PENDING"
+    );
     mgr.store
         .db()
         .connection()
@@ -315,4 +329,65 @@ fn review_project_template_change_invalidates_cascade_even_during_staging() {
     assert_eq!(result.unwrap_err().error_code(), "PROJECT_DELETE_RESTORED");
     assert_eq!(mgr.project_show(&p).unwrap().repos.len(), 2);
     intact(&mgr, &p, &children);
+}
+
+#[test]
+fn second_review_earlier_schema_six_receipts_do_not_break_repair() {
+    for phase in ["moved", "committed", "done"] {
+        let (_tmp, home, mgr) = setup();
+        let (p, children) = project(&mgr);
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            mgr.execute_project_deletion(&p, true, false, None, |now, i| {
+                if now == phase && (i == 1 || i == 3) {
+                    panic!("simulate restart");
+                }
+                Ok(())
+            })
+        }));
+        let conn = mgr.store.db().connection();
+        let record: String = conn
+            .query_row("SELECT record FROM project_deletions", [], |row| row.get(0))
+            .unwrap();
+        let mut record: serde_json::Value = serde_json::from_str(&record).unwrap();
+        record.as_object_mut().unwrap().remove("repositories");
+        for m in record["members"].as_array_mut().unwrap() {
+            let m = m.as_object_mut().unwrap();
+            m.remove("seal");
+            m.remove("cleanup_started");
+        }
+        conn.execute(
+            "UPDATE project_deletions SET record=?1",
+            [record.to_string()],
+        )
+        .unwrap();
+        drop(mgr);
+        let mgr = WorkspaceManager::open(home.clone()).unwrap();
+        let before = mgr.store.db().project_deletions(None, false).unwrap();
+        let report = mgr.store.repair().unwrap();
+        let receipt = mgr
+            .store
+            .db()
+            .project_deletions(None, false)
+            .unwrap()
+            .remove(0);
+        if phase == "moved" {
+            assert_eq!(receipt.status, BatchStatus::Restored);
+            intact(&mgr, &p, &children);
+        } else if phase == "committed" {
+            assert_eq!(receipt.status, BatchStatus::NeedsReview);
+            assert!(!report.errors.is_empty());
+            let issue = receipt.items[0].issue.as_ref().unwrap();
+            assert_eq!(issue.reason, "legacy_unverified");
+            assert_eq!(issue.stage, "cleanup");
+            assert!(
+                home.root()
+                    .join(issue.quarantine.as_ref().unwrap())
+                    .join("work/STATUS.md")
+                    .is_file()
+            );
+        } else {
+            assert_eq!(receipt, before[0]);
+            assert_eq!(receipt.status, BatchStatus::Completed);
+        }
+    }
 }

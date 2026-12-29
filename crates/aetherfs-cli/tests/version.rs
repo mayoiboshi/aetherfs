@@ -48,3 +48,19 @@ fn inspect_version_never_creates_migrates_or_assumes_compatibility() {
         assert!(!root.join("backups").exists());
     }
 }
+
+#[test]
+fn build_only_does_not_require_access_to_any_selected_home() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join(".aetherfs");
+    let out = Command::new(env!("CARGO_BIN_EXE_afs"))
+        .env("HOME", tmp.path())
+        .env("AETHERFS_HOME", &root)
+        .args(["version", "--build-only", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let build: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(build["database_state"], "unchecked");
+    assert!(!root.exists());
+}

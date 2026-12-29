@@ -143,3 +143,19 @@ fn cli_remove_dirty_refusal_force_and_project_delete() {
     assert_eq!(fs::read_to_string(origin.join("README.md")).unwrap(), "# original readme\n");
     assert_eq!(git(&origin, &["rev-parse", "HEAD"]), origin_head);
 }
+
+#[test]
+fn repair_reports_unresolved_errors_to_people_and_scripts() {
+    let tmp=tempfile::tempdir().unwrap();
+    let home=tmp.path().join("local");
+    afs_json(&home,&["spawn","--name","fixture"]);
+    fs::write(home.join("journals/unfinished.json"),b"{").unwrap();
+    let out=afs(&home,&["repair","--json"]);
+    assert_eq!(out.status.code(),Some(3));
+    let data:Value=serde_json::from_slice(&out.stdout).unwrap();
+    assert!(!data["errors"].as_array().unwrap().is_empty());
+    let human=afs(&home,&["repair"]);
+    assert_eq!(human.status.code(),Some(3));
+    let human=String::from_utf8_lossy(&human.stdout);
+    assert!(human.contains("Repair incomplete") && human.contains("unfinished.json"),"{human}");
+}

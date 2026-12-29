@@ -39,13 +39,16 @@ fn removal_summary(check:&aetherfs_workspace::DeleteWorkspacePreflight) -> Strin
         text.push_str(&format!("  {} · {} · {} · {}\n", reason.repo.as_deref().unwrap_or("."),
             reason.kind,reason.path,reason.action));
     }
+    if !check.verification_complete {
+        text.push_str("  Incomplete scan. Restore access, remove unsupported file types from the selection or rehydrate first. Deletion is blocked, including --force.\n");
+    }
     if check.removes_scratch { text.push_str("  Managed scratch/ is excluded from checkpoints and will also be removed.\n"); }
     text
 }
 
 pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
     #[cfg(feature = "dev-instance")]
-    let cli = development_config(cli)?;
+    let cli = if matches!(cli.command, Command::Version{build_only:true}) { cli } else { development_config(cli)? };
     set_json_mode(cli.json);
     if let Command::Version { build_only } = cli.command {
         let dev = cfg!(feature = "dev-instance");
@@ -131,14 +134,16 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
         Command::Remove(args) => {
             if args.dry_run {
                 let check = mgr.workspace_delete_preflight(&args.ws)?;
-                let text = format!("{}Preview: {}\n",removal_summary(&check),check.confirmation);
+                let mut text=removal_summary(&check);
+                if !check.confirmation.is_empty(){ text.push_str(&format!("Preview: {}\n",check.confirmation)); }
                 return Ok(CommandOutput::ok(json!(check), text));
             }
             let res = mgr.workspace_delete_checked(&args.ws, args.force, args.confirm.as_deref())?;
-            let human = format!(
+            let mut human = format!(
                 "Workspace {} ({}) deleted (removed_dir: {}, views removed: {}, deliveries removed: {}). Original repositories are untouched.\n",
                 res.ws_id, res.name, res.removed_dir, res.removed_views, res.removed_deliveries
             );
+            if let Some(path)=&res.preserved { human.push_str(&format!("Late edits retained at {}\n",path.display())); }
             Ok(CommandOutput::ok(serde_json::to_value(&res)?, human))
         }
         Command::Asset(cmd) => crate::assets::execute(&mgr, cmd),
@@ -263,7 +268,15 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                 let mut text=String::new();
                 for b in &batches {
                     text.push_str(&format!("{} · {} · {:?} · committed={}\n",b.batch_id,b.project_id,b.status,b.committed));
-                    for item in &b.items {text.push_str(&format!("  {} · {}\n",item.ws_id,item.progress));}
+                    for item in &b.items {
+                        text.push_str(&format!("  {} · {}\n",item.ws_id,item.progress));
+                        if let Some(issue)=&item.issue {
+                            text.push_str(&format!("    {} · {} · {}\n    original: {}\n    quarantine: {}\n",
+                                issue.stage,issue.reason,issue.action,
+                                issue.original.as_deref().unwrap_or(Path::new("-")).display(),
+                                issue.quarantine.as_deref().unwrap_or(Path::new("-")).display()));
+                        }
+                    }
                     if !b.terminal() {text.push_str("  Review the paths before running afs repair.\n");}
                 }
                 Ok(CommandOutput::ok(json!({"batches":batches}),text))
@@ -271,7 +284,7 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
             ProjectCommand::Delete(del) => {
                 if del.dry_run {
                     if !del.delete_workspaces {
-                        let detail=mgr.project_show(&del.project_id)?;
+                        let detail=mgr.grouping_preflight(&del.project_id)?;
                         let keep:Vec<_>=detail.workspaces.iter().map(|w|&w.ws_id).collect();
                         let ok=detail.assets.is_empty();
                         let text=format!("{} · keep {} workspaces · {} shared assets · {}\n",
@@ -962,8 +975,8 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
             }
             report.legacy_snapshots = all_legacy;
             let mut human = format!(
-                "Repair complete: scanned {}, restored {}, rolled_back {}, completed {}, orphaned_tmp_removed {}, errors {}\n  legacy snapshots remaining: {}{}\n",
-                report.scanned, report.restored, report.rolled_back, report.completed,
+                "{}: scanned {}, restored {}, rolled_back {}, completed {}, orphaned_tmp_removed {}, errors {}\n  legacy snapshots remaining: {}{}\n",
+                if report.errors.is_empty() {"Repair complete"}else{"Repair incomplete"},report.scanned, report.restored, report.rolled_back, report.completed,
                 report.orphaned_tmp_removed, report.errors.len(),
                 report.legacy_snapshots.len(),
                 if args.migrate_legacy {
@@ -972,6 +985,7 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                     String::new()
                 }
             );
+            for e in &report.errors {human.push_str(&format!("  unresolved: {e}\n"));}
             for w in &report.warnings {
                 human.push_str(&format!("  warning: {w}\n"));
             }
@@ -990,7 +1004,7 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|| "-".into())
             ));
-            Ok(CommandOutput::ok(report_json, human))
+            Ok(CommandOutput::with_exit(report_json, human,if report.errors.is_empty(){0}else{3}))
         }
         Command::Config(args) => cmd_config(&mgr, args),
     }

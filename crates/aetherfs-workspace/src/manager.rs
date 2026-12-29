@@ -41,12 +41,14 @@ impl WorkspaceManager {
         self.store.home()
     }
 
-    pub(crate) fn check_pending_rollback(&self,id:&str)->Result<(),WorkspaceError>{
-        if self.store.journals()?.pending_rollback(id)? {
+    pub(crate) fn check_unfinished(&self,id:&str)->Result<(),WorkspaceError>{
+        if let Some(op)=self.store.journals()?.pending_workspace_op(id)? {
+            let rollback=op==aetherfs_cas::JournalOp::Rollback;
             return Err(WorkspaceError::PolicyRefusal {
-                code:"ROLLBACK_PENDING",message:"Workspace has an interrupted rollback".into(),
-                recovery:"Review the rollback receipt and run afs repair before writing".into(),
-                next_command:Some(format!("afs rollback --ws {id} --history --json")),
+                code:if rollback{"ROLLBACK_PENDING"}else{"WORKSPACE_DELETE_PENDING"},
+                message:format!("Interrupted {op:?} on {id}"),
+                recovery:"Review the retained directories and run afs repair before writing".into(),
+                next_command:Some(if rollback {format!("afs rollback --ws {id} --history --json")}else{"afs repair --json".into()}),
             });
         }
         Ok(())
@@ -84,7 +86,7 @@ impl WorkspaceManager {
                 WorkspaceError::Io(e)
             }
         })?;
-        self.check_pending_rollback(ws_id)?;
+        self.check_unfinished(ws_id)?;
         if !paths.root.is_dir() {
             return Err(WorkspaceError::NotFound(format!("workspace {ws_id}")));
         }

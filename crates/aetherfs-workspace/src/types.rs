@@ -73,6 +73,8 @@ pub struct InheritedChange {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeleteWorkspaceResult {
+    #[serde(default)]
+    pub preserved: Option<PathBuf>,
     pub ws_id: String,
     pub name: String,
     pub removed_dir: bool,
@@ -94,6 +96,8 @@ pub struct RetentionRisk {
 pub struct DeleteWorkspacePreflight {
     #[serde(skip)]
     pub(crate) seal: Option<aetherfs_cas::TreeSeal>,
+    #[serde(skip)]
+    pub(crate) copies:crate::delete::Copies,
     #[serde(default)]
     pub verification_complete: bool,
     #[serde(default)]

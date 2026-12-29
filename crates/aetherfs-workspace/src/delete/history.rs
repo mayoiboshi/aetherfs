@@ -15,6 +15,18 @@ pub(super) struct Exports {
     git: BTreeMap<(String, String), crate::GitDestination>,
 }
 impl Exports {
+    pub(super) fn fingerprint(&self) -> Result<String, WorkspaceError> {
+        let git: Vec<_> = self
+            .git
+            .iter()
+            .map(|(key, d)| (key, &d.origin_path, &d.candidate_commit))
+            .collect();
+        Ok(aetherfs_cas::hash_bytes(&serde_json::to_vec(&(
+            &self.files,
+            git,
+        ))?))
+    }
+
     pub(super) fn contains(&self, path: &str, hash: &str) -> bool {
         self.files.contains(&(path.to_owned(), hash.to_owned()))
     }
@@ -120,6 +132,7 @@ impl WorkspaceManager {
         baseline: Option<&ImportBaseline>,
         exports: &Exports,
         sources: &mut Sources,
+        copies: &mut super::Copies,
         risks: &mut Vec<RetentionRisk>,
     ) -> Result<(), WorkspaceError> {
         let db = self.store.db();
@@ -144,6 +157,17 @@ impl WorkspaceManager {
             let mut record = ws.clone();
             let repos = db.restore_binding(&mut record, id)?;
             let mut git_changed = BTreeSet::new();
+            let mut local = Vec::new();
+            copies.inspect_git_files(&entries, &repos, self.home().root(), &mut local);
+            if let Some(first) = local.first() {
+                risks.push(RetentionRisk::local(
+                    "history_only",
+                    first.repo.as_deref(),
+                    &format!("{id} · {}", first.path),
+                    "review_history",
+                ));
+                continue;
+            }
             let names = entries
                 .iter()
                 .filter(|e| e.scope == "work")
@@ -302,7 +326,7 @@ impl WorkspaceManager {
     }
 }
 
-fn original_signature(e: &SnapshotEntry, hash: Option<&str>) -> Option<String> {
+pub(super) fn original_signature(e: &SnapshotEntry, hash: Option<&str>) -> Option<String> {
     match e.kind.as_str() {
         "file" => Some(format!("file:{}:{}", e.mode, hash?)),
         "symlink" => Some(format!(

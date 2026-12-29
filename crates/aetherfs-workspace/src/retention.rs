@@ -131,12 +131,20 @@ impl RepoImport {
 pub(crate) struct Sources(BTreeMap<std::path::PathBuf, Evidence>);
 
 struct Evidence {
+    identity: Option<(u64, u64)>,
     direct: BTreeSet<String>,
     stashes: BTreeSet<String>,
     history: Option<BTreeSet<String>>,
 }
 
 impl Evidence {
+    fn signature(&self) -> Result<String, WorkspaceError> {
+        Ok(aetherfs_cas::hash_bytes(&serde_json::to_vec(&(
+            self.identity,
+            &self.direct,
+            &self.stashes,
+        ))?))
+    }
     fn read(path: &Path) -> Result<Self, WorkspaceError> {
         if !path.is_absolute()
             || identity(path).is_none()
@@ -165,6 +173,7 @@ impl Evidence {
             .map(oid)
             .collect::<Result<_, _>>()?;
         Ok(Self {
+            identity: identity(path),
             direct,
             stashes,
             history: None,
@@ -187,6 +196,14 @@ impl Evidence {
 }
 
 impl Sources {
+    pub(crate) fn observations(
+        &self,
+    ) -> Result<BTreeMap<std::path::PathBuf, String>, WorkspaceError> {
+        self.0
+            .iter()
+            .map(|(path, e)| Ok((path.clone(), e.signature()?)))
+            .collect()
+    }
     pub(crate) fn check_refs(
         &mut self,
         dir: &Path,
@@ -278,4 +295,10 @@ impl Sources {
         }
         Ok(risks)
     }
+}
+
+pub(crate) fn recheck(path: &Path, signature: &str) -> bool {
+    Evidence::read(path)
+        .and_then(|e| e.signature())
+        .is_ok_and(|hash| hash == signature)
 }

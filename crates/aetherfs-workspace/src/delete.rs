@@ -24,10 +24,158 @@ use history::Exports;
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ImportBaseline {
     #[serde(default)]
+    ordinary_source: Option<(PathBuf, Vec<String>)>,
+    #[serde(default)]
+    source_recorded: bool,
+    #[serde(default)]
     repositories: BTreeMap<String, RepoImport>,
     files: BTreeMap<String, String>,
     // Immutable dependency entries are already stored once in env_manifests.
     mount: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub(crate) struct Copies {
+    git: BTreeMap<PathBuf, String>,
+    files: BTreeMap<PathBuf, String>,
+    exports: Option<String>,
+}
+
+fn source_matches(path: &Path, sig: &str) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if parent.canonicalize().ok().as_deref() != Some(parent) {
+        return false;
+    }
+    let Ok(m) = path.symlink_metadata() else {
+        return false;
+    };
+    if m.is_file() {
+        let mode = m.permissions().mode() & 0o7777;
+        return aetherfs_cas::hash_file(path)
+            .is_ok_and(|hash| sig == format!("file:{mode}:{hash}"));
+    }
+    m.is_symlink()
+        && fs::read_link(path).is_ok_and(|dest| {
+            sig == format!(
+                "link:{}",
+                aetherfs_cas::hash_bytes(dest.as_os_str().as_encoded_bytes())
+            )
+        })
+}
+
+impl Copies {
+    // Git status intentionally ignores hook scripts and private ignore rules.
+    // Keep them if no independent source still carries their exact bytes.
+    fn inspect_git_files(
+        &mut self,
+        entries: &[aetherfs_cas::SnapshotEntry],
+        repos: &[aetherfs_cas::WorkspaceRepoRecord],
+        home: &Path,
+        risks: &mut Vec<RetentionRisk>,
+    ) {
+        for e in entries {
+            if e.scope != "work" || e.kind == "dir" {
+                continue;
+            }
+            let Some((parent, sub)) = e.rel_path.rsplit_once(".git/") else {
+                continue;
+            };
+            if !(parent.is_empty() || parent.ends_with('/'))
+                || !(sub.starts_with("hooks/")
+                    || matches!(
+                        sub,
+                        "info/exclude" | "info/attributes" | "info/sparse-checkout"
+                    ))
+            {
+                continue;
+            }
+            let rel = if parent.is_empty() {
+                "."
+            } else {
+                parent.trim_end_matches('/')
+            };
+            let Some(repo) = repos.iter().find(|r| r.rel_path == rel) else {
+                continue;
+            };
+            let file = Path::new(&repo.origin_path).join(".git").join(sub);
+            if file.is_absolute()
+                && !file.starts_with(home)
+                && let Some(sig) = history::original_signature(e, e.blob_hash.as_deref())
+                && source_matches(&file, &sig)
+            {
+                self.files.insert(file, sig);
+                continue;
+            }
+            risks.push(RetentionRisk::local(
+                "git_local_file",
+                Some(rel),
+                &e.rel_path,
+                "preserve_changes",
+            ));
+            if risks.len() >= PREFLIGHT_FILE_LIMIT {
+                break;
+            }
+        }
+    }
+
+    fn inspect_import(
+        &mut self,
+        home: &Path,
+        ws: &aetherfs_cas::WorkspaceRecord,
+        base: &ImportBaseline,
+        exports: &Exports,
+        risks: &mut Vec<RetentionRisk>,
+    ) -> Result<(), WorkspaceError> {
+        let (root, generated): (&Path, &[String]) = match &base.ordinary_source {
+            Some((dir, generated)) => (dir, generated),
+            // An older import cannot prove that a same-named file was generated.
+            None if !base.source_recorded && !ws.origin_path.is_empty() && ws.mode != "git" => {
+                (Path::new(&ws.origin_path), &[])
+            }
+            _ => return Ok(()),
+        };
+        let independent = root.is_absolute()
+            && !root.starts_with(home)
+            && root.canonicalize().ok().as_deref() == Some(root);
+        for (name, sig) in &base.files {
+            if sig.starts_with("dir:") || generated.contains(name) {
+                continue;
+            }
+            let file = safe_join_rel(root, name)?;
+            if independent && source_matches(&file, sig) {
+                self.files.insert(file, sig.clone());
+            } else if !(sig.starts_with("file:")
+                && name.strip_prefix("artifacts/").is_some_and(|p| {
+                    exports.contains(p, sig.rsplit(':').next().unwrap_or_default())
+                }))
+            {
+                risks.push(RetentionRisk::local(
+                    "source_changed",
+                    None,
+                    name,
+                    "preserve_changes",
+                ));
+                if risks.len() >= PREFLIGHT_FILE_LIMIT {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn still_present(&self, mgr: &WorkspaceManager, id: &str) -> bool {
+        self.files.iter().all(|(p, sig)| source_matches(p, sig))
+            && self
+                .git
+                .iter()
+                .all(|(p, sig)| crate::retention::recheck(p, sig))
+            && self.exports.as_ref().is_none_or(|expected| {
+                mgr.verified_exports(id)
+                    .and_then(|e| e.fingerprint())
+                    .is_ok_and(|s| s == *expected)
+            })
+    }
 }
 
 fn confirm_current(expected: Option<&str>, actual: &str) -> Result<(), WorkspaceError> {
@@ -151,6 +299,7 @@ impl WorkspaceManager {
         &self,
         id: &str,
         source: Option<&str>,
+        ordinary_source: Option<(PathBuf, Vec<String>)>,
     ) -> Result<(), WorkspaceError> {
         let files = if let Some(parent) = source {
             self.store.db().workspace_baseline(parent)?
@@ -189,6 +338,8 @@ impl WorkspaceManager {
                             .insert(repo.rel_path.clone(), RepoImport::capture(&dir, &repo)?);
                     }
                     Some(serde_json::to_string(&ImportBaseline {
+                        source_recorded: true,
+                        ordinary_source,
                         files,
                         mount,
                         repositories,
@@ -320,7 +471,13 @@ impl WorkspaceManager {
             }
         }
 
-        if !busy { self.check_pending_rollback(ws_id)?; }
+        if !busy {
+            self.check_unfinished(ws_id)?;
+        }
+        let mut copies = Copies::default();
+        if !busy && let Some(project) = &ws.project_id {
+            self.check_pending_deletion(project)?;
+        }
         let mut seal = None;
         let mut risks = Vec::new();
         let mut fingerprint = blake3::Hasher::new();
@@ -406,6 +563,10 @@ impl WorkspaceManager {
                 .db()
                 .workspace_baseline(ws_id)?
                 .and_then(|s| serde_json::from_str::<ImportBaseline>(&s).ok());
+            if let Some(base) = &baseline {
+                copies.inspect_import(self.home().root(), &ws, base, &exports, &mut risks)?;
+            }
+            copies.exports = Some(exports.fingerprint()?);
             let mut sources = Sources::default();
             let mut dirty_repo_set = BTreeSet::new();
 
@@ -509,6 +670,7 @@ impl WorkspaceManager {
             });
             match observed {
                 Ok(live) => {
+                    copies.inspect_git_files(&live, &bound, self.home().root(), &mut risks);
                     // Bind every reviewed byte, including ignored paths beyond the sample limit.
                     seal = Some(aetherfs_cas::TreeSeal::active(
                         &live,
@@ -524,6 +686,7 @@ impl WorkspaceManager {
                             baseline.as_ref(),
                             &exports,
                             &mut sources,
+                            &mut copies,
                             &mut risks,
                         )
                         .is_err()
@@ -540,14 +703,27 @@ impl WorkspaceManager {
                     if e.error_code() == "GIT_BUSY" {
                         busy = true;
                     }
+                    let hint = match &e {
+                        WorkspaceError::PolicyRefusal { message, .. } => message
+                            .strip_prefix("Cannot safely capture ")
+                            .map(Path::new),
+                        WorkspaceError::Cas(aetherfs_cas::CasError::Io { path, .. }) => {
+                            Some(path.as_path())
+                        }
+                        _ => None,
+                    }
+                    .and_then(|p| p.strip_prefix(&paths.root).ok())
+                    .and_then(Path::to_str)
+                    .unwrap_or("work");
                     risks.push(RetentionRisk::local(
                         "unverified_files",
                         None,
-                        "work",
+                        &format!("{hint} · {}", e.error_code()),
                         "verify_files",
                     ));
                 }
             }
+            copies.git = sources.observations()?;
         } else {
             if ws.state == "dehydrated"
                 && paths.root.is_dir()
@@ -592,7 +768,9 @@ impl WorkspaceManager {
         };
 
         let verification_complete = seal.is_some();
+        fingerprint.update(&serde_json::to_vec(&copies)?);
         let mut check = DeleteWorkspacePreflight {
+            copies,
             verification_complete,
             seal,
             confirmation: String::new(),
@@ -632,7 +810,15 @@ impl WorkspaceManager {
         if check.busy {
             return Err(workspace_busy_error(id));
         }
-        if check.verification_complete && (force || check.can_delete_directly) {
+        if !check.verification_complete {
+            return Err(WorkspaceError::PolicyRefusal {
+                code:"WORKSPACE_HAS_UNSAVED_CHANGES",
+                message:"Cannot verify all workspace contents. Deletion is blocked.".into(),
+                recovery:"Check unreadable or unsupported paths and any files added while archived. Rehydrate before retrying.".into(),
+                next_command:Some(format!("afs remove --ws {id} --dry-run")),
+            });
+        }
+        if force || check.can_delete_directly {
             return Ok(());
         }
         let reasons: Vec<_> = check
@@ -671,7 +857,7 @@ impl WorkspaceManager {
                 WorkspaceError::Io(e)
             }
         })?;
-        self.check_pending_rollback(ws_id)?;
+        self.check_unfinished(ws_id)?;
         Ok((maintenance, lease))
     }
 
@@ -711,6 +897,7 @@ impl WorkspaceManager {
         let op_id = format!("del-ws-{ws_id}-{}", random_hex(8));
         let q_path = home.quarantine_dir().join(&op_id);
         let mut journal = JournalEntry::new(JournalOp::DeleteWorkspace, &op_id);
+        journal.original_tree = check.seal.clone();
         journal.target_path = Some(paths.root.clone());
         journal.quarantine_path = Some(q_path.clone());
         journal.db_table = Some("workspaces".to_string());
@@ -735,6 +922,7 @@ impl WorkspaceManager {
                 .seal
                 .as_ref()
                 .is_some_and(|seal| seal.matches(&q_path).unwrap_or(false))
+            || !check.copies.still_present(self, ws_id)
         {
             if moved
                 && paths
@@ -765,37 +953,47 @@ impl WorkspaceManager {
             journals.write(&mut journal)?;
             return Err(err.into());
         }
-        journal.phase = JournalPhase::Committed;
-        journals.write(&mut journal)?;
-        db.finish_deletion(&op_id)?;
+        let cleanup = (|| -> Result<usize, WorkspaceError> {
+            journal.phase = JournalPhase::Committed;
+            journals.write(&mut journal)?;
+            db.finish_deletion(&op_id)?;
 
-        remove_tree_force(&q_path)?;
-        if home.quarantine_dir().exists() {
-            fsync_dir(&home.quarantine_dir())?;
-        }
-
-        for delivery_id in &delivery_ids {
-            if is_safe_id(delivery_id) {
-                remove_tree_force(&home.delivery_dir(delivery_id))?;
+            journal.preserved =
+                aetherfs_cas::finish_saved_tree(&q_path, journal.original_tree.as_ref())?;
+            if home.quarantine_dir().exists() {
+                fsync_dir(&home.quarantine_dir())?;
             }
-        }
-        if home.deliveries_dir().exists() {
-            fsync_dir(&home.deliveries_dir())?;
-        }
 
-        let mut removed_views = 0usize;
-        for view_path in &view_paths {
-            if view_path.symlink_metadata().is_ok() {
-                remove_tree_force(view_path)?;
-                removed_views += 1;
+            for delivery_id in &delivery_ids {
+                if is_safe_id(delivery_id) {
+                    remove_tree_force(&home.delivery_dir(delivery_id))?;
+                }
             }
-        }
-        if home.views_dir().exists() {
-            fsync_dir(&home.views_dir())?;
-        }
+            if home.deliveries_dir().exists() {
+                fsync_dir(&home.deliveries_dir())?;
+            }
 
-        journal.phase = JournalPhase::Completed;
-        journals.write(&mut journal)?;
+            let mut removed_views = 0usize;
+            for view_path in &view_paths {
+                if view_path.symlink_metadata().is_ok() {
+                    remove_tree_force(view_path)?;
+                    removed_views += 1;
+                }
+            }
+            if home.views_dir().exists() {
+                fsync_dir(&home.views_dir())?;
+            }
+
+            journal.phase = JournalPhase::Completed;
+            journals.write(&mut journal)?;
+            Ok(removed_views)
+        })();
+        let removed_views = cleanup.map_err(|e| WorkspaceError::PolicyRefusal {
+            code: "WORKSPACE_DELETE_COMMITTED",
+            message: format!("Workspace {ws_id} removed. Cleanup is incomplete ({op_id}): {e}"),
+            recovery: "Keep the quarantine and run afs repair to finish cleanup.".into(),
+            next_command: Some("afs repair --json".into()),
+        })?;
         crate::links::remove_workspace_link(&home, &ws_id);
         let _ = fs::remove_file(&lock_file);
 
@@ -803,6 +1001,7 @@ impl WorkspaceManager {
             ws_id: ws_id.to_string(),
             name: ws.name,
             removed_dir: moved,
+            preserved: journal.preserved,
             removed_views,
             removed_deliveries: delivery_ids.len(),
         })
@@ -817,12 +1016,21 @@ impl WorkspaceManager {
         self.project_delete_checked(project_id, delete_workspaces, force, None)
     }
 
+    pub fn grouping_preflight(&self, id: &str) -> Result<crate::ProjectDetail, WorkspaceError> {
+        self.check_pending_deletion(id)?;
+        let detail = self.project_show(id)?;
+        for ws in &detail.workspaces {
+            self.check_unfinished(&ws.ws_id)?;
+        }
+        Ok(detail)
+    }
+
     pub fn project_delete_preflight(
         &self,
         id: &str,
     ) -> Result<DeleteProjectPreflight, WorkspaceError> {
         let _maintenance = self.home().maintenance_guard(false)?;
-        let detail = self.project_show(id)?;
+        let detail = self.grouping_preflight(id)?;
         self.project_check(&detail, false)
     }
 
@@ -888,8 +1096,7 @@ impl WorkspaceManager {
     ) -> Result<DeleteProjectResult, WorkspaceError> {
         let _maintenance = self.home().maintenance_guard(false)?;
         let _library = self.asset_lock(project_id)?;
-        self.check_pending_deletion(project_id)?;
-        let detail = self.project_show(project_id)?;
+        let detail = self.grouping_preflight(project_id)?;
         if !self.store.db().project_assets(project_id)?.is_empty() {
             return Err(WorkspaceError::PolicyRefusal {
                 code: "PROJECT_HAS_ASSETS",
@@ -950,7 +1157,12 @@ impl WorkspaceManager {
                     observe("moved", i)?;
                 }
                 observe("before-commit", ids.len())?;
-                batch.commit(home, db)?;
+                batch.commit(home, db, || {
+                    check
+                        .workspaces
+                        .iter()
+                        .all(|w| w.copies.still_present(self, &w.ws_id))
+                })?;
                 observe("committed", ids.len())?;
                 Ok(())
             })();
