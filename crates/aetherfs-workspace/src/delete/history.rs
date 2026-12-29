@@ -2,7 +2,7 @@
 //! together. They cannot serve as one another's independent copy.
 use super::{ImportBaseline, PREFLIGHT_FILE_LIMIT};
 use crate::git_util::safe_join_rel;
-use crate::retention::Sources;
+use crate::retention::{Sources, verified_git};
 use crate::{RetentionRisk, WorkspaceError, WorkspaceManager, WorkspacePaths};
 use aetherfs_cas::{SnapshotEntry, WorkspaceRecord};
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,10 +10,13 @@ use std::path::Path;
 use walkdir::WalkDir;
 
 #[derive(Default)]
-pub(super) struct Exports(BTreeSet<(String, String)>);
+pub(super) struct Exports {
+    files: BTreeSet<(String, String)>,
+    git: BTreeMap<(String, String), crate::GitDestination>,
+}
 impl Exports {
     pub(super) fn contains(&self, path: &str, hash: &str) -> bool {
-        self.0.contains(&(path.to_owned(), hash.to_owned()))
+        self.files.contains(&(path.to_owned(), hash.to_owned()))
     }
     pub(super) fn covers_file(&self, work: &Path, rel: &str) -> bool {
         let Some(name) = rel.strip_prefix("artifacts/") else {
@@ -31,8 +34,23 @@ impl WorkspaceManager {
     pub(super) fn verified_exports(&self, id: &str) -> Result<Exports, WorkspaceError> {
         let mut out = Exports::default();
         for d in self.store.db().list_deliveries(Some(id))? {
-            self.delivery_show(&d.delivery_id)?
-                .verified_exports(self.home().root(), &mut out.0);
+            let detail = self.delivery_show(&d.delivery_id)?;
+            detail.verified_exports(self.home().root(), &mut out.files);
+            if d.is_revoked() || !detail.repos.iter().any(|r| r.had_uncommitted) {
+                continue;
+            }
+            for plan in detail
+                .plans
+                .iter()
+                .filter(|p| matches!(p.status.as_str(), "applied" | "completed"))
+            {
+                for dst in detail.git_destinations(plan) {
+                    if dst.branch_status == "unchanged" || dst.main_status == "merged" {
+                        let owner = self.store.db().manifest_owner(&d.snapshot_id)?;
+                        out.git.insert((owner, dst.rel_path.clone()), dst);
+                    }
+                }
+            }
         }
         Ok(out)
     }
@@ -116,7 +134,8 @@ impl WorkspaceManager {
         let mut checked = BTreeSet::new();
         for snap in snaps {
             let id = &snap.snap_id;
-            if !checked.insert(db.manifest_owner(id)?) {
+            let owner = db.manifest_owner(id)?;
+            if !checked.insert(owner.clone()) {
                 continue;
             }
             let entries = self.complete_entries(id)?;
@@ -218,7 +237,19 @@ impl WorkspaceManager {
                     .prefix("retention-")
                     .tempdir_in(self.home().tmp_dir())?;
                 let work = tmp.path().join("work");
-                self.materialize_snapshot_entries(id, &work, &tmp.path().join("outputs"))?;
+                // Do not recreate unrelated workspaces, sibling repos or
+                // outputs. Include the necessary ancestors of nested roots.
+                let subset: Vec<_> = entries
+                    .into_iter()
+                    .filter(|e| {
+                        e.scope == "work"
+                            && git_changed.iter().any(|rel| {
+                                let p = Path::new(&e.rel_path);
+                                rel == "." || p.starts_with(rel) || Path::new(rel).starts_with(p)
+                            })
+                    })
+                    .collect();
+                self.materialize_entries(&subset, &work, &tmp.path().join("outputs"))?;
                 for repo in repos.iter().filter(|r| git_changed.contains(&r.rel_path)) {
                     let rel = &repo.rel_path;
                     let dir = safe_join_rel(&work, rel)?;
@@ -241,6 +272,14 @@ impl WorkspaceManager {
                         &mounts,
                         exports,
                     )?;
+                    if refs.is_empty()
+                        && !files.is_empty()
+                        && let Some(dst) = exports.git.get(&(owner.clone(), rel.clone()))
+                        && dst.origin_path == repo.origin_path
+                        && exact_candidate(&dir, dst, &files)?
+                    {
+                        continue;
+                    }
                     if let Some(risk) = refs.first().or_else(|| files.first()) {
                         missing = Some(format!("{} · {}", rel, risk.path));
                         break;
@@ -272,4 +311,95 @@ fn original_signature(e: &SnapshotEntry, hash: Option<&str>) -> Option<String> {
         )),
         _ => None,
     }
+}
+
+/// A dirty historical snapshot can be covered by an applied Git candidate,
+/// but only if both the index and the changed bytes have independent copies.
+fn exact_candidate(
+    dir: &Path,
+    dst: &crate::GitDestination,
+    files: &[RetentionRisk],
+) -> Result<bool, WorkspaceError> {
+    use crate::frozen_git::{Reader, git_tree};
+    use std::os::unix::fs::PermissionsExt;
+    if files
+        .iter()
+        .any(|f| !matches!(f.kind.as_str(), "working_tree" | "untracked_file"))
+    {
+        return Ok(false);
+    }
+    let origin = Path::new(&dst.origin_path);
+    let tree = git_tree(origin, &dst.candidate_commit)?;
+    // An intermediate staged revision can be distinct from both HEAD and
+    // the frozen working bytes. Never discard it on a tree-only match.
+    if !verified_git(
+        dir,
+        &["diff", "--cached", "--name-only", "-z", "HEAD", "--"],
+    )?
+    .is_empty()
+    {
+        let index = verified_git(dir, &["ls-files", "--stage", "-z"])?;
+        if index.split_terminator('\0').count() != tree.len() {
+            return Ok(false);
+        }
+        for row in index.split_terminator('\0') {
+            let Some((meta, name)) = row.split_once('\t') else {
+                return Ok(false);
+            };
+            if !tree
+                .get(name)
+                .is_some_and(|v| meta == format!("{} {} 0", v.mode, v.oid))
+            {
+                return Ok(false);
+            }
+        }
+    }
+    let mut reader = Reader::new(origin)?;
+    for r in files {
+        let name = if dst.rel_path == "." {
+            r.path.as_str()
+        } else {
+            let Some(rel) = r.path.strip_prefix(&format!("{}/", dst.rel_path)) else {
+                return Ok(false);
+            };
+            rel
+        };
+        let p = safe_join_rel(dir, name)?;
+        let meta = match p.symlink_metadata() {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !tree.contains_key(name) => {
+                continue;
+            }
+            Err(_) => return Ok(false),
+        };
+        let Some(blob) = tree.get(name) else {
+            return Ok(false);
+        };
+        let (mode, hash) = if meta.is_file() {
+            (
+                if meta.permissions().mode() & 0o100 != 0 {
+                    "100755"
+                } else {
+                    "100644"
+                },
+                aetherfs_cas::hash_file(&p)?,
+            )
+        } else if meta.is_symlink() {
+            (
+                "120000",
+                aetherfs_cas::hash_bytes(std::fs::read_link(&p)?.as_os_str().as_encoded_bytes()),
+            )
+        } else {
+            return Ok(false);
+        };
+        if mode != blob.mode || meta.len() != blob.size {
+            return Ok(false);
+        }
+        let mut hasher = blake3::Hasher::new();
+        reader.copy(blob, &mut hasher)?;
+        if hash != hasher.finalize().to_hex().as_str() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

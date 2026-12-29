@@ -741,3 +741,33 @@ fn review_nested_export_does_not_block_removal_unless_it_has_a_local_sibling(){
     fs::write(reports.join("new"),"another").unwrap();
     assert!(mgr.workspace_delete_preflight(id).unwrap().requires_force);
 }
+
+#[test]
+fn review_only_exact_independent_dirty_delivery_covers_a_historical_draft(){
+    for extra_index in [false,true] {
+        let (tmp,_,mgr)=setup();
+        let origin=tmp.path().join("external");
+        init_git_repo(&origin);
+        let w=spawn_git_ws(&mgr,&origin,None);
+        let id=&w.workspace.ws_id;
+        let work=&w.paths.work;
+        let file=work.join("tracked.txt");
+        if extra_index{
+            fs::write(&file,b"intermediate").unwrap();
+            git(work,&["add","tracked.txt"]);
+        }
+        fs::write(&file,b"frozen draft").unwrap();
+        let d=mgr.delivery_create(DeliveryCreateRequest{
+            ws_id:id.clone(),title:"verified".into(),summary:None,branch:None,evidence:vec![],commit_message:None
+        }).unwrap();
+        let did=&d.delivery.delivery_id;
+        let plan=mgr.apply_delivery_dry_run(DeliveryApplyDryRunRequest{delivery_id:did.clone(),
+            branch:Some("independent".into()),target_dir:None}).unwrap();
+        mgr.apply_delivery_confirm(did,&plan.plan_id.unwrap()).unwrap();
+        git(work,&["restore","--source=HEAD","--staged","--worktree","tracked.txt"]);
+        let check=mgr.workspace_delete_preflight(id).unwrap();
+        assert_eq!(check.can_delete_directly,!extra_index,"{check:?}");
+        git(&origin,&["branch","-D","independent"]);
+        assert!(mgr.workspace_delete_preflight(id).unwrap().requires_force);
+    }
+}

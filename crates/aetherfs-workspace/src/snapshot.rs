@@ -770,6 +770,11 @@ impl WorkspaceManager {
     ) -> Result<usize, WorkspaceError> {
         let entries = self.complete_entries(snap_id)?;
         self.validate_asset_entries(&self.store.db().snapshot_assets(snap_id)?, &entries)?;
+        self.materialize_entries(&entries,work_dst,outputs_dst)
+    }
+
+    pub(crate) fn materialize_entries(&self,entries:&[SnapshotEntry],work_dst:&Path,outputs_dst:&Path)
+        ->Result<usize,WorkspaceError>{
         fs::create_dir_all(work_dst)?;
         fs::create_dir_all(outputs_dst)?;
 
@@ -845,7 +850,7 @@ impl WorkspaceManager {
             let p = safe_join_rel(base, &e.rel_path)?;
             fs::set_permissions(&p, fs::Permissions::from_mode(e.mode.max(0) as u32))?;
         }
-        self.verify_restored_entries(work_dst, outputs_dst, &entries)?;
+        self.verify_restored_entries(work_dst, outputs_dst, entries)?;
         crate::git_util::check_git_layout(work_dst)?;
         Ok(entries.len())
     }
