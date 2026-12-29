@@ -8,15 +8,19 @@ macOS arm64 · 本机 APFS · 当前源码使用 SQLite schema 6
 
 ## 验证与启动
 
-将两个压缩包、外部 SHA256SUMS 放在同一目录。在该目录核对摘要并解压到一个新位置。目录一经初始化请勿搬移。
+候选文件名包含版本号、构建配置、目标数据结构、提交和源码摘要前缀。将同一构建的两个压缩包和外部 SHA256SUMS 放在一个新目录里。在该目录核对摘要并解压到一个新位置。目录一经初始化请勿搬移。
 
 ```bash
-shasum -a 256 -c AetherFS-2.0.0-rc.2-SHA256SUMS
-mkdir AetherFS-install
-tar -xzf AetherFS-2.0.0-rc.2-macos-arm64.tar.gz -C AetherFS-install
-cd AetherFS-install/AetherFS-2.0.0-rc.2
+set -- AetherFS-*-stable-schema*-SHA256SUMS
+[ "$#" -eq 1 ] && [ -f "$1" ] || exit 1
+package="${1%-SHA256SUMS}"
+shasum -a 256 -c "$1" || exit 1
+mkdir AetherFS-install || exit 1
+tar -xzf "$package-macos-arm64.tar.gz" -C AetherFS-install || exit 1
+cd "AetherFS-install/$package" || exit 1
 shasum -a 256 -c SHA256SUMS
 ./bin/afs --version
+./bin/afs version --json
 ./bin/afs-rc status --json
 ```
 
@@ -70,7 +74,7 @@ node tools/verify-retention.mjs target/release/afs
 node tools/verify-ui.cjs target/release/afs --protection --alias
 bash tools/verify-space.sh target/release/afs
 bash tools/package-rc.sh /tmp/afs-fresh-release
-node tools/verify-trial.mjs /tmp/afs-fresh-release/AetherFS-2.0.0-rc.2-macos-arm64.tar.gz
+node tools/verify-trial.mjs /tmp/afs-fresh-release/AetherFS-*-macos-arm64.tar.gz
 ```
 
 仅检查待打包目录时，可给 `bash tools/package-rc.sh` 的新输出路径追加 `--stage-only`，不会生成归档。`node tools/verify-trial.mjs` 接受试用目录或归档。

@@ -221,7 +221,9 @@ async function main() {
       await page.waitForSelector('[data-removal-outcome]')
       const outcome=await dialog.innerText()
       assert.match(outcome,/工作区已移除，待清理文件/)
-      assert.match(outcome,/del-ws-.*afs repair --json/s)
+      assert.ok(outcome.includes("del-ws-"+cleanupTask+"-"))
+      const repairCommand=info.channel==="development" ? "afs-dev repair --json" : "afs repair --json"
+      assert.ok(outcome.split("\n").some(line=>line.trim()===repairCommand))
       assert.doesNotMatch(outcome,/预检|删除前检查|未确认|重新检查/)
       assert.equal(await button('submit-delete-ws').count(),0)
       assert.ok(fs.existsSync(readonly))
