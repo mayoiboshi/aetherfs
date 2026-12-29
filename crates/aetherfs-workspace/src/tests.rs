@@ -13,6 +13,7 @@ mod safety;
 mod rollback_protection;
 mod symlink_restore;
 mod assets;
+mod identity_repair;
 mod scratch_safety;
 mod delivery_safety;
 mod delivery_lifecycle;

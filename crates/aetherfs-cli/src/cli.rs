@@ -169,6 +169,21 @@ pub struct RepairArgs {
     /// Also evaluate and safely migrate legacy file-only snapshots on active workspaces.
     #[arg(long)]
     pub migrate_legacy: bool,
+    /// Review legacy volume identities only. No journal repair or cleanup.
+    #[arg(long, conflicts_with = "migrate_legacy")]
+    pub identities: bool,
+    /// Review this workspace's mounted assets and managed scratch.
+    #[arg(long, requires = "identities", conflicts_with = "project", value_name = "ID")]
+    pub ws: Option<String>,
+    /// Review only this project's shared assets, including unmounted ones.
+    #[arg(long, requires = "identities", value_name = "ID")]
+    pub project: Option<String>,
+    /// Inspect metadata only (the default for --identities).
+    #[arg(long, requires = "identities", conflicts_with = "confirm")]
+    pub dry_run: bool,
+    /// Verify the reviewed assets in full and commit the approved identity updates.
+    #[arg(long, requires = "identities", value_name = "CONFIRMATION")]
+    pub confirm: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]

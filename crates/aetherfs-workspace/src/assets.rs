@@ -3,7 +3,8 @@
 use crate::git_util::{git_paths, now_rfc3339, random_hex, validate_component};
 use crate::{WorkspaceError, WorkspaceManager};
 use aetherfs_apfs::{
-    OperationLock, atomic_write_file, clone_path, fsync_dir, remove_tree_force, try_operation_lock,
+    FileIdentity, IdentityMatch, OperationLock, atomic_write_file, clone_path, fsync_dir,
+    remove_tree_force, try_operation_lock,
 };
 use aetherfs_cas::{JournalEntry, JournalOp, JournalPhase, ProjectAsset, SnapshotEntry, hash_file};
 use std::fs;
@@ -23,7 +24,7 @@ fn damaged(a: &ProjectAsset) -> WorkspaceError {
     refusal(
         "ASSET_UNAVAILABLE",
         format!(
-            "Shared asset {} ({}) is missing, replaced or writable",
+            "Shared asset {} ({}) is unavailable or has a different file identity",
             a.name, a.asset_id
         ),
         "Restore the original library from backup. Do not substitute a different asset.",
@@ -52,15 +53,6 @@ fn valid_name(name: &str) -> Result<(), WorkspaceError> {
         ));
     }
     Ok(())
-}
-
-fn identity(meta: &fs::Metadata) -> Result<String, WorkspaceError> {
-    let created = meta
-        .created()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(std::io::Error::other)?
-        .as_nanos();
-    Ok(format!("{}:{}:{created}", meta.dev(), meta.ino()))
 }
 
 // Optional cross-volume import: copy regular files and preserve relative
@@ -142,7 +134,7 @@ fn inventory(root: &Path, seal: bool) -> Result<Inventory, WorkspaceError> {
         }
         if !seal && m.mode() & 0o222 != 0 {
             return Err(refusal(
-                "ASSET_CHANGED",
+                "ASSET_WRITABLE",
                 "Asset has writable files",
                 "Restore the original read-only files.",
             ));
@@ -265,17 +257,73 @@ impl WorkspaceManager {
     }
 
     // O(1) per mount. Never read children or hash the backing tree here.
-    pub(crate) fn checked_asset_path(&self, a: &ProjectAsset) -> Result<PathBuf, WorkspaceError> {
+    pub(crate) fn asset_identity(&self, a: &ProjectAsset) -> Result<FileIdentity, WorkspaceError> {
         let path = self.asset_path(a)?;
-        let m = path.symlink_metadata().map_err(|_| damaged(a))?;
+        let m = path.symlink_metadata().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                refusal(
+                    "ASSET_MISSING",
+                    format!("Missing shared asset {}", a.asset_id),
+                    "Restore the original library at its registered location.",
+                )
+            } else {
+                damaged(a)
+            }
+        })?;
         if !(m.is_dir() && a.kind == "directory" || m.is_file() && a.kind == "file")
-            || m.mode() & 0o222 != 0
-            || identity(&m)? != a.identity
             || path.canonicalize().ok().as_ref() != Some(&path)
+            || m.dev() != self.home().root().metadata()?.dev()
         {
-            return Err(damaged(a));
+            return Err(refusal(
+                "ASSET_PATH_CHANGED",
+                format!("Invalid asset path for {}", a.asset_id),
+                "Restore the registered object at its original path on this volume.",
+            ));
         }
-        Ok(path)
+        if m.mode() & 0o222 != 0 {
+            return Err(refusal(
+                "ASSET_WRITABLE",
+                format!("Shared asset {} is writable", a.asset_id),
+                "Restore the read-only library from a trusted backup.",
+            ));
+        }
+        FileIdentity::read(&path, &m).map_err(|_| {
+            refusal(
+                "ASSET_IDENTITY_UNAVAILABLE",
+                format!("Cannot read the volume identity of {}", a.asset_id),
+                "Check APFS access before retrying. No file identity was changed.",
+            )
+        })
+    }
+
+    pub(crate) fn match_asset(
+        &self,
+        a: &ProjectAsset,
+    ) -> Result<(FileIdentity, IdentityMatch), WorkspaceError> {
+        let identity = self.asset_identity(a)?;
+        let state = identity.compare(&a.identity);
+        match state {
+            IdentityMatch::VolumeChanged => Err(refusal(
+                "ASSET_VOLUME_CHANGED",
+                format!("Volume UUID changed for {}", a.asset_id),
+                "Check the original volume. Only use verified rebind for a trusted restore.",
+            )),
+            IdentityMatch::Replaced => Err(damaged(a)),
+            _ => Ok((identity, state)),
+        }
+    }
+
+    pub(crate) fn checked_asset_path(&self, a: &ProjectAsset) -> Result<PathBuf, WorkspaceError> {
+        let (_, state) = self.match_asset(a)?;
+        if state == IdentityMatch::DeviceChanged {
+            return Err(WorkspaceError::PolicyRefusal {
+                code: "ASSET_DEVICE_CHANGED",
+                message: format!("Legacy device number changed for shared asset {} ({})", a.name, a.asset_id),
+                recovery: "Preview identity migration, then verify the original digest before changing any records.".into(),
+                next_command: Some(format!("afs repair --identities --project {} --json", a.project_id)),
+            });
+        }
+        self.asset_path(a)
     }
 
     pub fn verify_project_asset(
@@ -305,29 +353,37 @@ impl WorkspaceManager {
         let _maintenance = self.home().maintenance_guard(rebind)?;
         let _guard = self.asset_lock(project)?;
         let mut a = self.asset(project, id)?;
+        let previous = a.identity.clone();
         if rebind {
-            let data = self.asset_path(&a)?;
-            a.identity = identity(&data.symlink_metadata().map_err(|_| damaged(&a))?)?;
+            a.identity = self.asset_identity(&a)?.key();
         }
-        let sum = inventory(&self.checked_asset_path(&a)?, false)?;
+        let verified = self.verify_sealed_asset(&a)?;
+        if rebind {
+            a.allocated_bytes = verified;
+            if !self.store.db().rebind_verified_asset(&a, &previous)? {
+                return Err(damaged(&a));
+            }
+        }
+        Ok(a)
+    }
+
+    pub(crate) fn verify_sealed_asset(&self, a: &ProjectAsset) -> Result<u64, WorkspaceError> {
+        let sum = inventory(&self.checked_asset_path(a)?, false)?;
         if sum.digest != a.digest
             || sum.file_count != a.file_count
             || sum.logical_bytes != a.logical_bytes
         {
             return Err(refusal(
                 "ASSET_CHANGED",
-                "Shared asset content no longer matches its import digest",
+                format!(
+                    "Shared asset {} ({}) no longer matches its import digest",
+                    a.name, a.asset_id
+                ),
                 "Restore from a trusted backup.",
             ));
         }
-        if rebind {
-            self.checked_asset_path(&a)?;
-            a.allocated_bytes = sum.allocated_bytes;
-            if !self.store.db().rebind_verified_asset(&a)? {
-                return Err(damaged(&a));
-            }
-        }
-        Ok(a)
+        self.checked_asset_path(a)?;
+        Ok(sum.allocated_bytes)
     }
 
     pub fn import_project_asset(
@@ -412,7 +468,7 @@ impl WorkspaceManager {
                 } else {
                     "file".into()
                 },
-                identity: identity(&staged.symlink_metadata()?)?,
+                identity: FileIdentity::read(&staged, &staged.symlink_metadata()?)?.key(),
                 digest: inv.digest,
                 file_count: inv.file_count,
                 logical_bytes: inv.logical_bytes,
@@ -502,7 +558,7 @@ impl WorkspaceManager {
         Ok(self.store.db().workspace_assets(ws)?)
     }
 
-    fn binding_path(&self, ws: &str, a: &ProjectAsset) -> Result<PathBuf, WorkspaceError> {
+    pub(crate) fn binding_path(&self, ws: &str, a: &ProjectAsset) -> Result<PathBuf, WorkspaceError> {
         let work = self.ensure_work_dir_present(ws)?;
         if !work.symlink_metadata()?.is_dir() || work.canonicalize()? != work {
             return Err(collision(&work));
@@ -636,7 +692,17 @@ impl WorkspaceManager {
         let mounts = self.store.db().workspace_assets(ws)?;
         for a in &mounts {
             let path = self.binding_path(ws, a)?;
-            let target = self.checked_asset_path(a)?;
+            let target = self.checked_asset_path(a).map_err(|mut err| {
+                if let WorkspaceError::PolicyRefusal {
+                    code: "ASSET_DEVICE_CHANGED",
+                    next_command,
+                    ..
+                } = &mut err
+                {
+                    *next_command = Some(format!("afs repair --identities --ws {ws} --json"));
+                }
+                err
+            })?;
             if fs::read_link(&path).ok().as_ref() != Some(&target) {
                 return Err(refusal(
                     "ASSET_MOUNT_CHANGED",

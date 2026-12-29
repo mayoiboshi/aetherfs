@@ -1,7 +1,7 @@
 //! Authenticated project library and workspace mount operations.
 use super::handlers::{error_response, expand_tilde, workspace_error_response};
 use aetherfs_cas::AetherHome;
-use aetherfs_workspace::{WorkspaceError, WorkspaceManager};
+use aetherfs_workspace::{IdentityScope, WorkspaceError, WorkspaceManager};
 use axum::{
     Json,
     extract::{Path, State},
@@ -29,6 +29,38 @@ async fn run(
         })?
         .map(Json)
         .map_err(workspace_error_response)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IdentityRequest {
+    confirm: Option<String>,
+}
+
+pub(crate) async fn workspace_identities(
+    State(home): State<AetherHome>,
+    Path(id): Path<String>,
+    Json(body): Json<IdentityRequest>,
+) -> ResultJson {
+    run(home, move |mgr| {
+        let review =
+            mgr.repair_identities(IdentityScope::Workspace(&id), body.confirm.as_deref())?;
+        Ok(json!(review))
+    })
+    .await
+}
+
+pub(crate) async fn library_identities(
+    State(home): State<AetherHome>,
+    Path(id): Path<String>,
+    Json(body): Json<IdentityRequest>,
+) -> ResultJson {
+    run(home, move |mgr| {
+        let review =
+            mgr.repair_identities(IdentityScope::ProjectAssets(&id), body.confirm.as_deref())?;
+        Ok(json!(review))
+    })
+    .await
 }
 
 #[derive(Deserialize)]

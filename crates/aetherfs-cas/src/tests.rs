@@ -903,6 +903,7 @@ fn v1_database_migrates_to_v3_with_automatic_backup_and_crud() {
     assert!(migrations.iter().any(|m| m.version == 4));
     assert!(migrations.iter().any(|m| m.version == 5));
     assert!(migrations.iter().any(|m| m.version == 6));
+    assert!(migrations.iter().any(|m| m.version == 7));
 
     // Existing v1 rows preserved with clean defaults for new columns.
     let legacy_ws = db.get_workspace("ws-legacy1").unwrap().unwrap();

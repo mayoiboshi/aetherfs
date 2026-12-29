@@ -4,16 +4,51 @@ use std::path::Path;
 
 use crate::{WorkspaceError, WorkspaceManager};
 
-use aetherfs_cas::scratch_identity;
+use aetherfs_apfs::{FileIdentity, IdentityMatch};
+use aetherfs_cas::{scratch_identity, scratch_object};
 
 impl WorkspaceManager {
+    pub(crate) fn scratch_binding(
+        &self,
+        id: &str,
+        work: &Path,
+    ) -> Result<Option<(String, FileIdentity, IdentityMatch)>, WorkspaceError> {
+        let Some(saved) = self.store.db().scratch_identity(id)? else {
+            return Ok(None);
+        };
+        let Some(current) = scratch_object(work) else {
+            return Ok(None);
+        };
+        let state = current.compare(&saved);
+        Ok(Some((saved, current, state)))
+    }
+
     pub(crate) fn managed_scratch(&self, id: &str, work: &Path) -> Result<bool, WorkspaceError> {
-        let Some(identity) = self.store.db().scratch_identity(id)? else { return Ok(false) };
-        Ok(scratch_identity(work).as_ref() == Some(&identity))
+        let Some((_, _, state)) = self.scratch_binding(id, work)? else {
+            return Ok(false);
+        };
+        if state == IdentityMatch::DeviceChanged && self.store.db().confirms_scratch_owner(id)? {
+            // Neither silently store several GB of caches nor discard data
+            // before the caller has reviewed the old device-only binding.
+            return Err(WorkspaceError::PolicyRefusal {
+                code: "SCRATCH_DEVICE_CHANGED",
+                message: format!("Legacy device number changed for {id}/scratch"),
+                recovery:
+                    "Review the workspace identity before excluding scratch from checkpoints."
+                        .into(),
+                next_command: Some(format!("afs repair --identities --ws {id} --json")),
+            });
+        }
+        if state == IdentityMatch::Legacy && self.get_workspace(id)?.head_snapshot_id.is_some() {
+            return Ok(self.store.db().confirms_scratch_owner(id)?);
+        }
+        Ok(state.trusted())
     }
 
     pub(crate) fn restore_scratch(
-        &self, snap_id: &str, work: &Path,
+        &self,
+        snap_id: &str,
+        work: &Path,
     ) -> Result<Option<String>, WorkspaceError> {
         if !self.store.db().snapshot_has_scratch(snap_id)? {
             return Ok(None);

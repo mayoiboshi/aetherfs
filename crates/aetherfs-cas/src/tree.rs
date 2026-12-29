@@ -1,5 +1,6 @@
 //! One path and hashing policy for capture, confirmation and crash recovery.
 use crate::{CasError, SnapshotEntry, hash_file};
+use aetherfs_apfs::FileIdentity;
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::{fs, path::Path};
@@ -78,22 +79,28 @@ pub fn scan_tree<E: From<CasError>>(
     Ok(entries)
 }
 
-pub fn scratch_identity(work: &Path) -> Option<String> {
+/// Only a real, non-Git, same-volume child of the supplied work directory
+/// can ever be treated as disposable. This alone does not prove ownership.
+pub fn scratch_object(work: &Path) -> Option<FileIdentity> {
     let path = work.join("scratch");
+    let parent = work.symlink_metadata().ok()?;
     let m = path.symlink_metadata().ok()?;
-    if !m.is_dir()
-        || work.join(".git").symlink_metadata().is_ok()
-        || path.join(".git").symlink_metadata().is_ok()
+    if !parent.is_dir()
+        || !m.is_dir()
+        || parent.dev() != m.dev()
+        || ![work, &path].iter().all(|p| {
+            p.join(".git")
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        })
     {
         return None;
     }
-    let birth = m
-        .created()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_nanos();
-    Some(format!("{}:{}:{birth}", m.dev(), m.ino()))
+    FileIdentity::read(&path, &m).ok()
+}
+
+pub fn scratch_identity(work: &Path) -> Option<String> {
+    scratch_object(work).map(FileIdentity::key)
 }
 
 /// Only contains an observation of work/ and outputs/. It does not retain a
@@ -148,7 +155,9 @@ impl TreeSeal {
             }
             return Ok(true);
         }
-        if self.scratch.is_some() && scratch_identity(&work) != self.scratch {
+        if let Some(saved) = &self.scratch
+            && !scratch_object(&work).is_some_and(|object| object.compare(saved).trusted())
+        {
             return Ok(false);
         }
         let entries = scan_tree(

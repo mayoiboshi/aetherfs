@@ -171,6 +171,7 @@ impl WorkspaceManager {
         if workspace.state == "active" && let Err(err) = self.check_live_assets(ws_id) {
             health.status = "degraded".to_string();
             health.degraded = true;
+            health.identity_review |= err.error_code() == "ASSET_DEVICE_CHANGED";
             health.warnings.push(err.to_string());
         }
 

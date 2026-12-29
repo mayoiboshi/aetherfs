@@ -133,7 +133,9 @@ function renderLibrary(v) {
           </div>
         </div>`:""}
       </li>`;
-    }).join("")}</ul><p class="asset-total">${L(items.length+" 份素材",assetUnits(items.length,"asset"))} · ${fmtBytes(total)}</p>` :
+    }).join("")}</ul><div class="identity-heading">
+      ${v.modal && !busy && !ui.draft && !ui.editName ? identityReviewButton(v.pid, true) : ""}
+      <p class="asset-total">${L(items.length+" 份素材",assetUnits(items.length,"asset"))} · ${fmtBytes(total)}</p></div>` :
     ui.draft ? "" : `<div class="asset-empty">${icon("folder",36)}<strong>${L("还没有共享素材","No shared assets yet")}</strong>
     <span>${L("导入游戏目录或其他大文件，项目内的工作区可按需挂载。","Import a game folder or a large file to use across this project.")}</span></div>`}
   </section>`;

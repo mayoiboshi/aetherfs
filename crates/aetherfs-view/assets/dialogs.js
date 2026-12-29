@@ -1202,6 +1202,10 @@ function renderModal() {
 }
 
 function renderModalInner(root, m) {
+  if (m.kind === "identityReview") {
+    root.innerHTML = renderIdentityReview(m);
+    return;
+  }
   if (m.kind==="removalOutcome") {
     const title=m.committed ? L("工作区已移除，待清理文件","Workspace removed, cleanup pending") : L("需要核对删除结果","Review the removal outcome");
     const ref=m.error.data?.operation_id || m.id;

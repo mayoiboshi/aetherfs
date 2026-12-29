@@ -1,4 +1,4 @@
-# AetherFS 2.0.0-rc.2 试用指南
+# AetherFS 2.0.0-rc.3 试用指南
 
 适用于 Apple Silicon Mac 和本机 APFS。依赖 Git、macOS 系统自带的 Bash、Perl 和 plutil。请把解压目录放到准备长期试用的位置，再双击「打开工作台.command」，或在解压目录运行以下命令。
 

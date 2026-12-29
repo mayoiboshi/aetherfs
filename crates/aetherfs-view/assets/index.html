@@ -562,6 +562,14 @@ function localizeError(err) {
   const msg = data.message || err.message || "";
   const isZh = state.lang === "zh-CN";
   const operationErrors = {
+    ASSET_DEVICE_CHANGED: L("素材登记的设备号已变化。请到工作区设置核对存储标识。","The recorded device number changed. Review storage identities in workspace settings."),
+    SCRATCH_DEVICE_CHANGED: L("临时目录的设备号已变化，请先在设置中核对存储标识。","The scratch device number changed. Review storage identities in settings first."),
+    ASSET_MISSING: L("原素材找不到了，请检查素材库或恢复原件。","The original asset is missing. Check the library or restore the original."),
+    ASSET_PATH_CHANGED: L("素材路径或类型已变化。请核对原位置，暂不更新登记。","Asset path or type changed. Check the original location before proceeding."),
+    ASSET_VOLUME_CHANGED: L("素材位于另一卷，不能按设备号变化修复。","The asset is on a different volume. A device number repair cannot restore it."),
+    ASSET_IDENTITY_UNAVAILABLE: L("无法读取素材的卷标识。请确认原 APFS 卷可访问。","Cannot read the volume identity. Check access to the original APFS volume."),
+    ASSET_WRITABLE: L("素材或内部文件可写，无法确认只读状态。请先检查权限。","An asset or file inside it is writable. Check read-only permissions first."),
+    IDENTITY_REVIEW_CHANGED: L("核对后登记或路径已变化，请重新检查。","The registration or path changed. Review again."),
     PROJECT_REPO_CHANGED: L("这条模板登记已更改或移除。请重新加载后核对。","This entry changed or was removed. Reload the template before editing."),
     PROJECT_REPO_CONFLICT: L("该目录与其他模板仓库重名或相互嵌套，请使用独立目录。","This folder matches or overlaps another template repository. Choose a separate folder."),
     PROJECT_REPO_UNAVAILABLE: L("无法核对源仓库。请检查来源后再调整基线，仍可重命名或移除登记。","Cannot verify the source. Check it before changing the ref. You can still rename or remove the entry."),
@@ -591,7 +599,7 @@ function localizeError(err) {
     INVALID_DISPLAY_NAME: "请输入显示名称或选择恢复原名。",
     ASSET_NAME_TAKEN: "素材库已有同名的其他内容，请更换挂载名称。",
     ASSET_CHANGED: "素材内容发生变化，请检查项目素材库。",
-    ASSET_UNAVAILABLE: "素材丢失、被替换或权限异常，请检查项目素材库。",
+    ASSET_UNAVAILABLE: "素材对象已更换或不可访问。请核对原件和备份。",
     ASSET_READ_ONLY: "这是共享只读素材。如需移除入口，请在素材库中卸载。",
     ASSET_UNSAFE_LINK: "素材中有失效链接或指向目录外的链接，请检查来源。",
     ASSET_BUSY: "素材库正在处理另一项操作，请稍后重试。",
@@ -642,7 +650,7 @@ function localizeError(err) {
     INVALID_DISPLAY_NAME: "Enter a display name or choose Reset.",
     ASSET_NAME_TAKEN: "A different asset has this name. Choose another mount name.",
     ASSET_CHANGED: "Asset contents changed. Check the project library.",
-    ASSET_UNAVAILABLE: "Asset missing, replaced or no longer read-only. Check the library.",
+    ASSET_UNAVAILABLE: "Asset replaced or inaccessible. Check the original and backup.",
     ASSET_READ_ONLY: "This asset is read-only. Unmount it in the library to remove the link.",
     ASSET_UNSAFE_LINK: "The source contains a broken link or a link outside the directory.",
     ASSET_BUSY: "Library busy. Try again shortly.",
@@ -973,10 +981,12 @@ function renderHealthBanners(d) {
 
   if (severe || extEdits || hasWarn || dehydrated) {
     const cls = severe ? "severe" : (dehydrated ? "dehydrated" : "");
-    const shortTitle = severe ? t("healthBannerDegraded")
+    const shortTitle = health.identity_review ? L("存储标识需要核对","Storage identity review needed") : severe ? t("healthBannerDegraded")
       : (extEdits ? t("externalEditShort")
         : (dehydrated ? t("dehydratedBanner") : L("工作区有健康提醒", "Workspace health notice")));
-    const plainExplain = severe
+    const plainExplain = health.identity_review
+      ? L("重启或重新挂载后，旧设备号可能发生变化。请先检查本区挂载和临时目录，再保存存档。","Device numbers can change after remounting. Review this workspace’s mounts and scratch before checkpointing.")
+      : severe
       ? L("工作区目录或元数据异常。请保留现有文件并核对诊断结果。", "Keep existing files and inspect diagnostics before recovery.")
       : (extEdits
         ? t("externalEditExplain")
@@ -994,7 +1004,9 @@ function renderHealthBanners(d) {
       diagDetails.push('<div class="muted" style="margin-bottom:8px">' + esc(t("healthRecoveryGeneric")) + "</div>");
       diagDetails.push(terminalBlock("afs status --ws " + shellCommandQuote(w.ws_id)));
       if (dehydrated) diagDetails.push('<div style="margin-top:6px">' + terminalBlock("afs rehydrate --ws " + shellCommandQuote(w.ws_id)) + "</div>");
-      const ckActionBtn = (extEdits && w.state === "active")
+      const ckActionBtn = health.identity_review && w.state === "active"
+        ? identityReviewButton(w.ws_id, false)
+        : (extEdits && w.state === "active")
         ? '<div style="margin:4px 0 12px"><button type="button" class="btn btn-sm btn-primary" data-action="open-checkpoint-modal">' + icon("clock", 12) + "<span>" + esc(L("保存为新存档点", "Save as Checkpoint")) + "</span></button></div>"
         : "";
       out.push('<div class="notice-strip-body" id="noticeStripBody"><p style="margin:0 0 6px;line-height:1.6">' + esc(plainExplain) + "</p>" +
@@ -1132,6 +1144,7 @@ async function submitDeleteInput() {
 /* include:settings.js */
 
 /* include:project-repos.js */
+/* include:identity-repair.js */
 /* include:dialogs.js */
 
 let deliveryDetailRequest = 0;
@@ -2457,6 +2470,15 @@ document.addEventListener("toggle", ev => {
 document.addEventListener("click", async ev => {
   const target = ev.target;
   if (!target || !target.closest) return;
+  const identityButton = target.closest("[data-identity-scope]");
+  if (identityButton) {
+    await openIdentityReview(identityButton);
+    return;
+  }
+  if (target.closest('[data-action="retry-identity"], [data-action="confirm-identity"]')) {
+    await requestIdentityReview(state.modal, !!target.closest('[data-action="confirm-identity"]'));
+    return;
+  }
   const libButton = target.closest("[data-lib]");
   if (libButton) { ev.preventDefault(); await libraryClick(libButton); return; }
   if (reviewClick(target)) return;

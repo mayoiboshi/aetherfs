@@ -130,7 +130,8 @@ function renderSpaceAdminTab() {
     : '<span class="muted" style="font-size:12px">—</span>';
 
   const dirCard = '<div class="card card-pad">' +
-    '<div class="card-head"><h2 class="card-title">' + icon("folder", 15) + " " + esc(L("目录与索引", "Folder & Index")) + "</h2></div>" +
+    '<div class="card-head identity-heading"><h2 class="card-title">' + icon("folder", 15) + " " + esc(L("目录与索引", "Folder & Index")) + "</h2>" +
+      (d.workspace.state === "active" ? identityReviewButton(d.workspace.ws_id, false) : "") + "</div>" +
     (d.shortcut_path
       ? '<div style="margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid var(--border)">' +
           '<div class="muted" style="font-size:12px;margin-bottom:6px">' + esc(t("shortcutPathLabel")) + " · " + esc(L("粘贴到 Codex 桌面端即可直接打开", "Paste into Codex Desktop to open directly")) + "</div>" +

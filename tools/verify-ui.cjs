@@ -26,6 +26,7 @@ async function main() {
   const checkLifecycle=process.argv.includes('--lifecycle')
   const checkMove=process.argv.includes('--move')
   const checkTemplate=process.argv.includes('--template-repos')
+  const checkIdentity=process.argv.includes('--identities')
   const checkHarness=process.argv.includes('--harness')
   if(checkHarness)env.AETHERFS_TEST_LAUNCH_AGENT_MOCK='1'
   const src = join(base,'project')
@@ -69,6 +70,32 @@ async function main() {
   // Only publish a complete result. Creation and the first write can race the observer.
   fs.writeFileSync(join(uiDir,'open'), '#!/bin/sh\ntmp="$HOME/finder-target.$$"\nprintf "%s" "$1" > "$tmp" && /bin/mv "$tmp" "$HOME/finder-target"\n', {mode:0o755})
   let testProject, child, cleanupTask
+  let identityFixture
+  if (checkIdentity) {
+    const p=run('project','create','Storage review').project
+    const id=p.default_ws_id
+    const folder=join(base,'Studio')
+    fs.mkdirSync(folder)
+    fs.writeFileSync(join(folder,'input.dat'),Buffer.alloc(1024*1024))
+    const asset=run('asset','import','--project',p.project_id,folder).asset
+    run('asset','mount','--ws',id,asset.asset_id)
+    const head=run('checkpoint','--ws',id,'-m','Migrating').snapshot.snap_id
+    const db=fs.realpathSync(join(env.AETHERFS_HOME,'meta.db'))
+    assert.equal(db,join(base,'home','meta.db'))
+    const scratch=join(base,'home','workspaces',id,'work','scratch')
+    fs.writeFileSync(join(scratch,'cache'),'test')
+    // Only the disposable fixture is downgraded, before its server starts.
+    const oldDevice=fs.statSync(scratch).dev+3
+    for(const [table,column,value] of [['workspace_scratch','ws_id',id],['project_assets','asset_id',asset.asset_id]]){
+      assert.match(value,/^(ws|asset)-[a-f0-9]+$/)
+      const sql=stmt=>execFileSync('/usr/bin/sqlite3',[db,stmt],{cwd:base,env}).toString().trim()
+      const row=sql("SELECT identity FROM "+table+" WHERE "+column+"='"+value+"'")
+      assert.match(row,/^apfs1:[a-f0-9]{32}:\d+:\d+$/)
+      const legacy=[oldDevice,...row.split(':').slice(2)].join(':')
+      sql("UPDATE "+table+" SET identity='"+legacy+"' WHERE "+column+"='"+value+"'")
+    }
+    identityFixture={id,pid:p.project_id,head,asset,scratch}
+  }
   if (protection) {
     cleanupTask=run("spawn","--name","Cleanup fixture").workspace.ws_id
     testProject=run('project','create','Retention','--no-default-ws').project.project_id
@@ -100,6 +127,10 @@ async function main() {
     requests.push(path)
     if(new URL(req.url()).origin!==new URL(url).origin) return route.abort()
     if(path.endsWith('/sessions'))return route.fulfill({json:{sessions:[]}})
+    if(checkIdentity && req.method()==='POST' && [
+      '/api/workspaces/'+identityFixture.id+'/identity-repair',
+      '/api/projects/'+identityFixture.pid+'/identity-repair'
+    ].includes(path))return route.continue()
     if(checkDelivery && /^\/api\/deliveries\/del-[0-9a-f]+\/apply\/(preview|confirm)$/.test(path)) {
       const body=req.postDataJSON()
       if(body.target_dir && (!body.target_dir.startsWith(base+'/')||body.target_dir.includes('..')))return route.abort()
@@ -143,6 +174,63 @@ async function main() {
   const button=k=>page.locator('[data-action="'+k+'"]').first()
   const select=id=>page.locator('#sidebar [data-select-ws="'+id+'"]').click()
   const ready=()=>button('open-create-delivery').waitFor({state:'visible'})
+  if (checkIdentity) {
+    const {id,pid,asset,head,scratch}=identityFixture
+    const status=()=>run('status','--ws',id)
+    const review=page.locator('.identity-review')
+    const open=page.locator('[data-identity-scope="workspaces"]')
+    const confirm=button('confirm-identity')
+    const shot=async name=>{
+      const dialog=page.locator('[role=dialog]')
+      assert(await dialog.evaluate(d=>[d,...d.querySelectorAll('.modal-body,.modal-foot,.identity-review')]
+        .every(e=>e.scrollWidth<=e.clientWidth+1)))
+      if (process.env.AFS_TEST_SCREEN_DIR) await dialog.screenshot({
+        path:join(process.env.AFS_TEST_SCREEN_DIR,'identity-'+name+'.png'),animations:'disabled'})
+    }
+    assert(status().health.identity_review)
+    await page.goto(url+'#/ws/'+id+'/task')
+    await button('toggle-notice').click()
+    await open.click()
+    await confirm.waitFor()
+    assert.match(await review.innerText(),/Studio/)
+    assert.match(await review.innerText(),/scratch\//)
+    await shot('review')
+    await page.keyboard.press('Escape')
+    assert(status().health.identity_review)
+    await page.goto(url+'#/ws/'+id+'/space')
+    await button('open-project-config').click()
+    await page.locator('[data-lib=manage]').click()
+    await page.locator('[data-identity-scope="projects"]').click()
+    await confirm.waitFor()
+    assert.doesNotMatch(await review.innerText(),/scratch\//)
+    await page.keyboard.press('Escape')
+    await page.locator('[data-lib=back]').waitFor()
+    await page.keyboard.press('Escape')
+    await open.click()
+    await confirm.waitFor()
+    await page.setViewportSize({width:390,height:844})
+    await shot('narrow')
+    await confirm.click()
+    await page.getByText(/存储标识已更新/).first().waitFor()
+    await shot('applied')
+    assert.equal(status().health.degraded,false)
+    assert.equal(status().workspace.head_snapshot_id,head)
+    assert.equal(run('asset','verify','--project',pid,asset.asset_id).asset.digest,asset.digest)
+    assert.equal(run('diff','--ws',id,'--from',head,'--to','live').files.length,0)
+    assert.equal(fs.readFileSync(join(scratch,'cache'),'utf8'),'test')
+    assert.deepEqual(run('checkpoint','--ws',id,'-m','After migration').asset_ids,[asset.asset_id])
+    await page.keyboard.press('Escape')
+    await page.evaluate(()=>{localStorage.setItem('aetherfs_lang','en');localStorage.setItem('aetherfs_theme','dark')})
+    await page.reload()
+    await open.click()
+    await page.getByText('No eligible legacy identities.').waitFor()
+    assert.equal(await confirm.count(),0)
+    await shot('current')
+    assert.deepEqual(writes,[])
+    assert.deepEqual(errors,[])
+    console.log('PASS  identity review, workspace and library scope, preview, cancel, confirmation and checkpoint')
+    return
+  }
   if(protection) {
     page.setDefaultTimeout(15000)
     const sid=delivery.delivery.snapshot_id, dialog=page.locator('[role=dialog]')

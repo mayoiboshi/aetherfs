@@ -194,18 +194,18 @@ impl MetaDb {
             a.logical_bytes,a.allocated_bytes,a.created_at])?;
         Ok(())
     }
-    /// Change only the device/inode identity and allocation after verifying
-    /// the entire offline restore against the existing immutable digest.
-    pub fn rebind_verified_asset(&self, a: &ProjectAsset) -> Result<bool, CasError> {
+    /// Replace the reviewed identity only after full content verification.
+    pub fn rebind_verified_asset(&self, a: &ProjectAsset, previous: &str) -> Result<bool, CasError> {
         Ok(self.connection().execute(
             "UPDATE project_assets SET identity=?1,allocated_bytes=?2
-             WHERE project_id=?3 AND asset_id=?4 AND digest=?5",
+             WHERE project_id=?3 AND asset_id=?4 AND digest=?5 AND identity=?6",
             params![
                 a.identity,
                 a.allocated_bytes,
                 a.project_id,
                 a.asset_id,
-                a.digest
+                a.digest,
+                previous
             ],
         )? == 1)
     }

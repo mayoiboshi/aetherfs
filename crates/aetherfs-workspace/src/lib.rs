@@ -19,6 +19,7 @@ mod frozen_git;
 mod error;
 pub mod git_util;
 mod health;
+mod identity_repair;
 mod index;
 pub mod links;
 mod manager;
@@ -58,6 +59,7 @@ pub use links::{
     external_shortcuts_dir, read_config, set_shortcuts_dir, write_config,
 };
 pub use manager::WorkspaceManager;
+pub use identity_repair::{IdentityRepair, IdentityScope, IdentityAsset};
 pub use project_move::WorkspaceMove;
 pub use project_repo::{ProjectRepoAction, ProjectRepoChange};
 pub use migrate::LegacyMigrationReport;

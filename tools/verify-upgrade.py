@@ -1,4 +1,4 @@
-"""Disposable original-path upgrade and rollback, using trusted v3 and v5 executables."""
+"""Disposable original-path upgrade and rollback, using trusted v3, v5 and optional v6 executables."""
 from pathlib import Path
 from contextlib import closing
 import hashlib
@@ -66,7 +66,7 @@ def exercise(root, current, old, schema):
     (Path(task["paths"]["outputs"]) / "note").write_text("published")
     call(old, "publish", "--ws", ws, "note", "--title", "Note")
     asset = None
-    if schema == 5:
+    if schema >= 5:
         game = root / "FixtureGame"
         game.mkdir()
         (game / "media").write_bytes(b"frozen")
@@ -101,14 +101,21 @@ def exercise(root, current, old, schema):
     assert info["database_schema"] == schema and info["database_state"] == "upgrade_required"
     assert version() == schema and before == list((home / "backups").glob("meta-*.db"))
     call(current, "status", "--quick")
-    assert version() == info["schema_max"] == 6
+    assert version() == info["schema_max"] == 7
     backups = list((home / "backups").glob(f"meta-v{schema}-*.db"))
     assert len(backups) == 1
     with closing(sqlite3.connect(backups[0].as_uri() + "?mode=ro", uri=True)) as con:
         assert con.execute("PRAGMA user_version").fetchone()[0] == schema
     rejected = sp.run([old, "status", "--json", "--json-errors"], env=env, cwd=root, capture_output=True, timeout=20)
     assert rejected.returncode and b"unsupported metadata schema" in rejected.stdout + rejected.stderr
-    assert version() == 6
+    assert version() == 7
+    if asset:
+        cmd = ["repair", "--identities", "--project", pid]
+        preview = call(current, *cmd)
+        assert [i["asset_id"] for i in preview["assets"]] == [asset["asset_id"]]
+        assert preview["scratch"] == "not_in_scope" and not preview["applied"]
+        assert call(current, *cmd, "--confirm", preview["confirmation"])["applied"]
+        assert call(current, *cmd)["confirmation"] is None
 
     def verify(exe, rebound=False):
         assert query(home, "PRAGMA integrity_check") == [("ok",)]
@@ -145,7 +152,7 @@ def exercise(root, current, old, schema):
     assert version() == (5 if schema == 4 else schema)
     home.rename(root / "recovered")
     newer.rename(home)
-    assert version() == 6
+    assert version() == 7
     assert (work / "post-upgrade.txt").read_text() == "new work"
     assert call(current, "status", "--ws", ws)["workspace"]["head_snapshot_id"] == new_head
     print(json.dumps(dict(prior=schema, synthetic=schema == 4, schema=version(), channel=info["channel"],
@@ -154,7 +161,7 @@ def exercise(root, current, old, schema):
 
 
 if __name__ == "__main__":
-    candidate, v3, v5 = [Path(p).resolve(strict=True) for p in sys.argv[1:]]
-    for schema, predecessor in [(3, v3), (4, v5), (5, v5)]:
+    candidate, v3, v5, *v6 = [Path(p).resolve(strict=True) for p in sys.argv[1:]]
+    for schema, predecessor in [(3, v3), (4, v5), (5, v5), *((6, path) for path in v6)]:
         with tempfile.TemporaryDirectory(prefix="afs-upgrade-") as root:
             exercise(Path(root).resolve(), candidate, predecessor, schema)

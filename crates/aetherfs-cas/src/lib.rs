@@ -13,7 +13,7 @@ mod home;
 mod journal;
 mod project_deletion;
 mod tree;
-pub use tree::{scan_tree,scratch_identity,TreeSeal};
+pub use tree::{scan_tree,scratch_identity,scratch_object,TreeSeal};
 pub use project_deletion::{BatchReceipt, BatchStatus, DeletionBatch, DeletionMember};
 
 pub use cas::{CasStore, hash_bytes, hash_file, parse_env_blob_ref, validate_hash};

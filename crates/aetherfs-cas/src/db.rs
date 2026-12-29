@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::CasError;
 
 /// Latest supported SQLite metadata schema.
-pub const CURRENT_SCHEMA_VERSION: i32 = 6;
+pub const CURRENT_SCHEMA_VERSION: i32 = 7;
 
 fn default_json_array() -> String {
     "[]".to_string()
@@ -729,6 +729,16 @@ impl MetaDb {
                 [now_rfc3339()],
             )?;
         }
+        if user_version < 7 {
+            // New identity strings cannot be interpreted by older readers.
+            // Keep existing rows untouched until the host confirms a verified
+            // migration. Opening the database must never scan the library.
+            tx.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version,name,applied_at)
+                 VALUES (7,'v7_persistent_file_identity',?1)",
+                [now_rfc3339()],
+            )?;
+        }
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
         Ok(())
     }
@@ -1442,6 +1452,25 @@ impl MetaDb {
 
     pub fn snapshot_has_scratch(&self, snap_id: &str) -> Result<bool, CasError> {
         Ok(self.snapshot_scratch_policy(snap_id)?.unwrap_or(false))
+    }
+
+    /// An old device number alone cannot prove scratch ownership. Require
+    /// an explicit managed policy and no contradictory file entries in the
+    /// same workspace's actual HEAD manifest (including an alias owner).
+    pub fn confirms_scratch_owner(&self, id: &str) -> Result<bool, CasError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM workspaces w
+                JOIN snapshots s ON s.snap_id=w.head_snapshot_id AND s.ws_id=w.ws_id
+                JOIN snapshot_scratch p ON p.snap_id=s.snap_id AND p.managed=1
+                LEFT JOIN snapshot_aliases a ON a.snap_id=s.snap_id
+                JOIN snapshots owner ON owner.snap_id=COALESCE(a.owner,s.snap_id) AND owner.ws_id=w.ws_id
+                WHERE w.ws_id=?1 AND NOT EXISTS(
+                    SELECT 1 FROM snapshot_entries e WHERE e.snap_id=owner.snap_id
+                    AND e.scope='work' AND (e.rel_path='scratch' OR e.rel_path GLOB 'scratch/*')
+                ))",
+            [id], |row| row.get(0),
+        )?)
     }
 
     fn capture_binding(&self, rec: &SnapshotRecord) -> Result<(), CasError> {

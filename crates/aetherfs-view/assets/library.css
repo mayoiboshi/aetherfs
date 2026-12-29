@@ -69,3 +69,16 @@
   .asset-switch .seg-toggle button {padding-inline:10px}
   .asset-form {padding:12px}
 }
+.identity-heading,.identity-controls,.identity-review li {
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+}
+.identity-heading .asset-total,.identity-controls {margin-left:auto}
+.identity-review {line-height:1.6;overflow-wrap:anywhere;display:grid;gap:14px;min-width:0}
+.identity-review p,.identity-review ul {margin:0;padding:0}
+.identity-review li {padding:10px 0;list-style:none;border-bottom:1px solid var(--border)}
+.identity-review li>div {min-width:0;flex:1 1 180px}
+.identity-review small {display:block;color:var(--muted);font-size:12px}
+.identity-review li>span {font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.modal-card:has(.identity-review) {
+  width:min(560px,100%);background:linear-gradient(145deg,var(--glass),var(--chrome)),var(--surface-subtle);
+}

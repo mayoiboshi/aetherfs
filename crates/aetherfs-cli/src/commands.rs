@@ -1086,6 +1086,57 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
             Ok(CommandOutput::ok(serde_json::to_value(&report)?, human))
         }
         Command::Repair(args) => {
+            if args.identities {
+                use aetherfs_workspace::IdentityScope;
+                let (scope, target) = match (args.ws.as_deref(), args.project.as_deref()) {
+                    (Some(id), None) => (IdentityScope::Workspace(id), format!("--ws {id}")),
+                    (None, Some(id)) => (IdentityScope::ProjectAssets(id), format!("--project {id}")),
+                    _ => {
+                        return Err(WorkspaceError::UsageError(
+                            "Specify --ws or --project with repair --identities.".into(),
+                        ));
+                    }
+                };
+                let report = mgr.repair_identities(scope, args.confirm.as_deref())?;
+                let mut text = format!(
+                    "{} {target}\n  Assets: {} ({} bytes for full verification)\n  Scratch: {}\n",
+                    if report.applied {
+                        "Migrated"
+                    } else {
+                        "Preview"
+                    },
+                    report.assets.len(),
+                    report.verification_bytes,
+                    report.scratch
+                );
+                for asset in &report.assets {
+                    text.push_str(&format!(
+                        "  {} · {} · {} bytes{}\n",
+                        asset.asset_id,
+                        asset.name,
+                        asset.logical_bytes,
+                        if asset.device_changed {
+                            " (device changed)"
+                        } else {
+                            ""
+                        }
+                    ));
+                }
+                if let Some(token) = &report.confirmation {
+                    text.push_str("Review the list first. Managed scratch is disposable and excluded from checkpoints.\n");
+                    text.push_str(&format!(
+                        "{} repair --identities {target} --confirm {token}\n",
+                        if cfg!(feature = "dev-instance") {
+                            "afs-dev"
+                        } else {
+                            "afs"
+                        }
+                    ));
+                } else if !report.applied {
+                    text.push_str("No eligible identity updates.\n");
+                }
+                return Ok(CommandOutput::ok(serde_json::to_value(report)?, text));
+            }
             let mut report = mgr.store().repair()?;
             for id in &report.restored_rollback_ids {
                 if let Err(e) = mgr

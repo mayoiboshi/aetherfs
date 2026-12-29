@@ -162,6 +162,8 @@ fn build_router(home: AetherHome, token: String) -> Router {
         .route("/projects/{id}/assets/{asset}/verify",post(crate::assets::verify))
         .route("/projects/{id}/assets/{asset}/display-name", post(crate::assets::set_display_name))
         .route("/workspaces/{id}/assets",get(crate::assets::mounts))
+        .route("/workspaces/{id}/identity-repair", post(crate::assets::workspace_identities))
+        .route("/projects/{id}/identity-repair", post(crate::assets::library_identities))
         .route("/workspaces/{id}/assets/{asset}/mount",post(crate::assets::mount))
         .route("/workspaces/{id}/assets/{asset}/unmount",post(crate::assets::unmount))
         .route("/workspaces/{id}/assets/{asset}/reveal",post(crate::assets::reveal))

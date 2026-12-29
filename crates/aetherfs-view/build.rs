@@ -26,6 +26,7 @@ fn main() {
         "history.js",
         "settings.js",
         "project-repos.js",
+        "identity-repair.js",
         "dialogs.js",
     ] {
         let slot = format!("/* include:{name} */");

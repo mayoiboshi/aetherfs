@@ -1,4 +1,4 @@
-# AetherFS 2.0.0-rc.2
+# AetherFS 2.0.0-rc.3
 
 本地候选版面向 Apple Silicon Mac、APFS 和可恢复项目副本。首次使用、完整备份、原路径回退和验收命令见 [发布说明](RELEASE.md)。
 
@@ -23,7 +23,7 @@ afs ui --port 0 --open
 - 需要保留成果时，先发布文件，再定稿。检查 `artifact_review` 中的 `draft_hash`、`version_num`、`export_hash` 和 `in_git`。定稿确认只接受已预检的计划。改过目标后必须重新预检。
 - 快速查询用 `afs status --quick --json`，托管会话只能查自己的工作区。详细账本用 `afs status --json`。保留成果前请独立导出或备份，临时目录会被系统清理。
 
-实施顺序和验证数据见 [改进计划与验收](PLAN.md)。当前源码使用 schema 6。试用、升级与回退请先阅读 [发布说明](RELEASE.md)。
+实施顺序和验证数据见 [改进计划与验收](PLAN.md)。当前源码使用 schema 7。试用、升级与回退请先阅读 [发布说明](RELEASE.md)。
 
 ## 项目共享素材库
 
@@ -49,7 +49,7 @@ afs asset unmount --ws "$ANALYSIS_WS" "$ASSET"
 - 工作区的 `inputs/SampleGame` 是到项目库的只读链接。不会覆盖同名本区文件。托管写者运行时禁止调整挂载。Agent 可从 `afs context --json` 的 `mounted_assets` 读取名称、编号和摘要。临时输出写入 `scratch/`，成果写入 `artifacts/`。
 - 检查点的 `asset_ids` 和入口记录保存引用，不遍历挂载目录，不将游戏字节写入 CAS。回滚、分叉和复水会恢复当时的挂载，带引用的快照限同一项目使用。新建普通工作区从空挂载列表开始。根 Git 仓库的候选交付排除共享入口，手动暂存时会拒绝定稿。
 - 卸载只移除当前入口。有工作区或历史存档在用时无法删除，常规 GC 不删除素材。确认引用均为零后才可以用 `afs asset remove --project "$PROJECT" "$ASSET" --confirm` 删除库内副本。删除项目也需要先清空库。
-- 只读文件权限防止普通写入，`afs run` 另行禁止向库写入。直接使用桌面应用的文件所有者仍能主动改权限。日常操作只核对挂载入口、根对象身份及只读状态，深层内容检查需显式执行 `afs asset verify --project "$PROJECT" "$ASSET"`。
+- 只读文件权限防止普通写入，`afs run` 另行禁止向库写入。直接使用桌面应用的文件所有者仍能主动改权限。日常操作只核对挂载入口、根对象身份及只读状态。用 `afs asset verify --project "$PROJECT" "$ASSET"` 主动校验内容。确认升级旧素材标识时也会完整校验一次。
 - 备份必须包含 `assets/`、工作区和元数据。完整离线副本恢复至原路径后，如果文件标识变化，停止写者，确认备份来源可信，再逐份执行 `afs asset verify --project "$PROJECT" "$ASSET" --rebind`。只有整棵树与已存摘要匹配时才会更新文件标识。
 - 工作台提供 `GET/POST /api/projects/{id}/assets`、`POST /api/projects/{id}/assets/{asset}/verify`、`DELETE /api/projects/{id}/assets/{asset}`（请求体 `{"confirm":"<asset-id>"}`），以及 `GET /api/workspaces/{id}/assets` 和 `POST /api/workspaces/{id}/assets/{asset}/{mount|unmount|reveal}`。导入时传 `source_path` 和可选 `name`，选择本机路径即可。
 
@@ -289,7 +289,8 @@ HTTP API 对应端点：`GET/POST /api/workspaces/{id}/deliveries`、`GET /api/d
 
 ### 版本化数据库迁移与独立试用 / 回退
 
-- 当前 `CURRENT_SCHEMA_VERSION = 6`。打开非空旧库前会用 `VACUUM INTO` 将元数据一致性副本保存至 `backups/`。旧库没有导入清单时删除检查会保守拒绝。旧快照只能按原有 Git 清单和当时已登记的仓库尽量恢复成员，无法补齐缺失的历史信息。
+- 当前 `CURRENT_SCHEMA_VERSION = 7`。打开非空旧库前会用 `VACUUM INTO` 将元数据一致性副本保存至 `backups/`。旧库没有导入清单时删除检查会保守拒绝。旧快照只能按原有 Git 清单和当时已登记的仓库尽量恢复成员，无法补齐缺失的历史信息。
+- 新的共享素材和托管 `scratch/` 用卷 UUID、文件号和创建时间识别。升级不会自动重绑旧目录。重启后出现 `ASSET_DEVICE_CHANGED` 或 `SCRATCH_DEVICE_CHANGED` 时，在「设置 → 目录与索引 → 核对存储标识」预览当前工作区。核对素材清单、读取量和临时目录的处理方式后，点击「确认核验并更新」。也可按[发布说明](RELEASE.md#存储标识迁移)在宿主机执行。该操作不清理文件，不增加检查点，不运行常规日志修复。
 - 迁移前停止同一数据目录的所有进程，将整个目录离线备份，另存原程序。需要回退时保留新版产生的工作，将完整旧副本恢复到原路径。只还原数据库可能使文件和记录不一致。详见 [升级演练](RELEASE.md)。
 - 旧依赖底座没有内容签名。先用可信的独立依赖树执行相同参数的 `afs env build`，与旧底座逐项匹配后才会登记摘要。内容不一致或缺少可信副本时保留旧数据并使用原版恢复，不要在唯一副本上试验。
 
@@ -472,6 +473,7 @@ cargo test --workspace --release --locked --no-fail-fast
 node tools/verify-rc.mjs target/release/afs
 node tools/verify-ui.cjs target/release/afs
 node tools/verify-ui.cjs target/release/afs --template-repos
+node tools/verify-ui.cjs target/release/afs --identities
 python3 tools/verify-scale.py target/release/afs
 ```
 

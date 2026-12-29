@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "aetherfs-apfs"
-version = "2.0.0-rc.2"
+version = "2.0.0-rc.3"
 dependencies = [
  "libc",
  "tempfile",
@@ -14,7 +14,7 @@ dependencies = [
 
 [[package]]
 name = "aetherfs-cas"
-version = "2.0.0-rc.2"
+version = "2.0.0-rc.3"
 dependencies = [
  "aetherfs-apfs",
  "blake3",
@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "aetherfs-cli"
-version = "2.0.0-rc.2"
+version = "2.0.0-rc.3"
 dependencies = [
  "aetherfs-apfs",
  "aetherfs-cas",
@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "aetherfs-host"
-version = "2.0.0-rc.2"
+version = "2.0.0-rc.3"
 dependencies = [
  "aetherfs-apfs",
  "aetherfs-cas",
@@ -66,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "aetherfs-sandbox"
-version = "2.0.0-rc.2"
+version = "2.0.0-rc.3"
 dependencies = [
  "aetherfs-apfs",
  "blake3",
@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "aetherfs-view"
-version = "2.0.0-rc.2"
+version = "2.0.0-rc.3"
 dependencies = [
  "aetherfs-apfs",
  "aetherfs-cas",
@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "aetherfs-workspace"
-version = "2.0.0-rc.2"
+version = "2.0.0-rc.3"
 dependencies = [
  "aetherfs-apfs",
  "aetherfs-cas",

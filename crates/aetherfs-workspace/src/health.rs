@@ -13,6 +13,8 @@ use crate::{WorkspaceError, WorkspaceManager};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceHealth {
     pub status: String,
+    #[serde(default)]
+    pub identity_review: bool,
     pub degraded: bool,
     pub external_writes_detected: bool,
     pub external_files_while_dehydrated: bool,
@@ -26,6 +28,7 @@ impl Default for WorkspaceHealth {
     fn default() -> Self {
         Self {
             status: "healthy".into(),
+            identity_review: false,
             degraded: false,
             external_writes_detected: false,
             external_files_while_dehydrated: false,
@@ -134,6 +137,10 @@ impl WorkspaceManager {
                 }
                 Ok(false) => {}
                 Err(e) => {
+                    if e.error_code() == "SCRATCH_DEVICE_CHANGED" {
+                        health.degraded = true;
+                        health.identity_review = true;
+                    }
                     health.warnings
                         .push(format!("could not verify live modifications: {e}"));
                 }
