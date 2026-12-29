@@ -96,8 +96,14 @@ afs repair --migrate-legacy --json
 
 `afs ui` serves one self-contained page with Overview, Code, Docs, Inputs, Deliveries, History and Settings. Activity polling uses `GET /api/activity`. Full global measurements are on demand. Refresh before final review when other tools have edited nested files. Overlap hints match repository origins and baselines, without predicting merge conflicts.
 
-- `CURRENT_SCHEMA_VERSION = 5`. Older nonempty databases receive a metadata backup. Keep an offline copy of the entire home and the previous executable. Only restore a full copy at its original location after stopping all writers.
+- `CURRENT_SCHEMA_VERSION = 6`. Older nonempty databases receive a metadata backup. Keep an offline copy of the entire home and the previous executable. Only restore a full copy at its original location after stopping all writers.
 - Older dependency trees need a matching trusted source and explicit `env build` before they can be verified. An older import without a baseline blocks unforced removal. Inspect the work and export first.
 - `latest_checkpoint` is the active HEAD, including after rollback. `operation_origins` identifies the host or managed session that initiated an operation. Do not infer authorship from that field.
 - `APPLY_BUSY` means a plan or destination is busy. Wait for the other operation to complete, then retry only the already reviewed plan. Changing a target requires a new preview.
 - For trials always pass an isolated `AETHERFS_HOME` and non-default `--port` (e.g. `4742` instead of `4739`). Never overwrite `~/.local/bin/afs` or touch `~/.aetherfs` unless the human explicitly asks for formal migration.
+
+### Reviewed removal
+
+- Use `afs version --json` to check the build, channel and database compatibility without upgrading. A metadata backup alone cannot restore an entire home.
+- Inspect `afs remove --ws <id> --dry-run --json` or `afs project delete <id> --delete-workspaces --dry-run --json`. Check the full membership and all risks, especially ignored files, other branches, stashes and local-only history. Verify independent copies. Retain the returned confirmation and pass `--confirm <confirmation>` only for authorized work. Recheck stale previews. Never infer permission to use `--force` from an earlier request to save a checkpoint.
+- After interruption inspect `afs project deletions --pending --json`. A committed batch can still require cleanup. Preserve both paths on an identity conflict, stop writers and review the recorded state before repair.

@@ -1,4 +1,4 @@
-# AetherFS 2.0.0-rc.1
+# AetherFS 2.0.0-rc.2
 
 本地候选版面向 Apple Silicon Mac、APFS 和可恢复项目副本。首次使用、完整备份、原路径回退和验收命令见 [发布说明](RELEASE.md)。
 
@@ -23,7 +23,7 @@ afs ui --port 0 --open
 - 需要保留成果时，先发布文件，再定稿。检查 `artifact_review` 中的 `draft_hash`、`version_num`、`export_hash` 和 `in_git`。定稿确认只接受已预检的计划。改过目标后必须重新预检。
 - 快速查询用 `afs status --quick --json`，托管会话只能查自己的工作区。详细账本用 `afs status --json`。保留成果前请独立导出或备份，临时目录会被系统清理。
 
-实施顺序和验证数据见 [改进计划与验收](PLAN.md)。当前源码使用 schema 5。试用、升级与回退请先阅读 [发布说明](RELEASE.md)。
+实施顺序和验证数据见 [改进计划与验收](PLAN.md)。当前源码使用 schema 6。试用、升级与回退请先阅读 [发布说明](RELEASE.md)。
 
 ## 项目共享素材库
 
@@ -162,8 +162,12 @@ Project 用于沉淀长期规范、仓库清单与常用默认工作区；单个
 - `afs project create <NAME> [--root <DIR>] [--description <TEXT>] [--no-default-ws]`：创建 `proj-<8hex>` 项目。若 `--root` 存在，自动发现其中嵌套 Git 仓库并校验 Git 自包含布局与同卷后登记到 `project_repos`；默认同时创建项目的常用默认工作区并写回 `default_ws_id`（`--no-default-ws` 可关闭）。
 - `afs project list` / `afs project show <PROJECT_ID>`：查看项目列表或单个项目的仓库与工作区详情。
 - 在工作区的「设置 → 移动工作区…」选择目标项目。命令行可先运行 `afs project move-workspace --ws <ID> --from <SOURCE> --to <DESTINATION> --dry-run`。检查两边的默认工作区后去掉 `--dry-run` 执行。移动只更新归属，保留编号、目录、未存档修改、存档、定稿和原有交付来源。原项目变空后仍会保留。已有默认工作区的目标项目会沿用原默认项。若工作区正被占用、挂载了项目素材或有存档引用原项目素材，移动会停止。历史素材引用不会因卸载而消失。
-- `afs project delete <PROJECT_ID> [--delete-workspaces] [--force]`（别名 `afs project rm`）：默认仅删除项目分组并将下属工作区脱离为独立工作区；传 `--delete-workspaces` 时连同下属工作区副本一起删除（任一子工作区占用或未保存改动未加 `--force` 会在删除前整体拒绝，不留半删状态）。
-- `afs remove --ws <ID> [--force]`（别名 `afs rm`）：删除 AetherFS 内的隔离工作区副本、只读视图与关联元数据。默认（`--force` 未指定）下若工作区被占用返回 `WORKSPACE_BUSY`（退出码 3），若存在未提交文件、未冻结进 Delivery 的提交、未发布的交付物、相对导入时新增或变更的普通文件，或者已脱水、无法验证基线，则返回 `WORKSPACE_HAS_UNSAVED_CHANGES`（退出码 3，提示先核对和独立导出。`--force` 也不能绕过占用保护）。**永远不会修改或删除 `origin_path`、`project.root_path` 或 `bases/` 缓存镜像。** 删除过程写入 `JournalOp::DeleteWorkspace` 日志（移动至 `quarantine/` → 事务删 DB → 清理目录），中断后 `afs repair` 可按阶段恢复目录或完成清理；对应 HTTP 接口为 `DELETE /api/workspaces/{id}?force=true|1` 与 `DELETE /api/projects/{id}?delete_workspaces=true|1&force=true|1`（冲突返回 HTTP `409`）。删除前可调用只读预检 `GET /api/workspaces/{id}/delete-preflight`（不存在返回 404，否则返回 200），返回 `can_delete_directly`、`requires_force`、`busy`、`blocked_reason`、`dirty_repos`、`unsaved_files`（最多 50 条）与 `unsaved_file_total`、`unfrozen_commits`、`unpublished_files`、`snapshot_count`、`delivery_count`、`will_delete_snapshots`、`will_delete_deliveries`、`source_untouched`（恒为 `true`）及 `running_session`，不产生任何删除副作用。
+- `afs project delete <PROJECT_ID>` 默认只解除分组，保留下属工作区。别名为 `afs project rm`。要检查连同工作区一起删除的影响，先运行 `afs project delete <PROJECT_ID> --delete-workspaces --dry-run --json`。项目仍有共享素材或任一子区忙碌时会停止。全部通过后才会按固定清单暂移目录，在一次数据库事务中删除登记记录。
+- `afs project deletions [--id <BATCH_ID>] [--pending] --json` 返回批次和各项进度。`preparing` 表示尚未提交，`restored` 表示已恢复，`committed_pending_cleanup` 表示已提交但清理未完成，`completed` 表示清理完成。`needs_review` 表示需要人工核对。中断后请保留整个数据目录，停止写入，核对批次后用 `afs repair` 恢复或继续清理。目录身份冲突时保留两侧，避免覆盖同名新内容。
+- `afs remove --ws <ID> --dry-run --json` 检查一个工作区。别名为 `afs rm`。`risks` 列出原因、仓库、路径或引用和处理建议。忽略文件显示总数、逻辑大小和最多 50 条路径。仅在本区的提交、分支、标签、stash、未提交内容、未知忽略项、历史独有内容和未核实独立副本的发布版本都会阻止普通删除。工作区内的存档、定稿和预检记录会随工作区清除。Git 提交要在独立来源仍可达，文件导出要能核对目标路径和内容。仅导出报告无法保留代码。
+- 删除前确认工作区和所有拟清除内容。CLI 可以去掉 `--dry-run` 并传 `--confirm <confirmation>`，只执行审核过的范围。预检过期返回 `DELETE_PREFLIGHT_STALE`。为兼容旧客户端，单独指定目标加 `--force` 仍表示明确放弃本区数据。未留存或无法核验时普通删除返回 `WORKSPACE_HAS_UNSAVED_CHANGES`。`WORKSPACE_BUSY` 会阻止强制删除。这些拒绝均为退出码 3，对应 HTTP 409。
+- 工作台通过 `GET /api/workspaces/{id}/delete-preflight` 或 `GET /api/projects/{id}/delete-preflight` 预检。`DELETE /api/workspaces/{id}` 和 `DELETE /api/projects/{id}` 支持查询参数 `confirm`、`force`，后者还支持 `delete_workspaces`。批次查询为 `GET /api/project-deletions`。
+- `afs rollback --ws <ID> --to <SNAP_ID> --dry-run --json` 列出将替换的文件、Git 引用、索引、忽略项及不受保护的临时目录。执行时可用 `--confirm <confirmation>` 锁定已预览的内容。存在差异时先验证回滚前的存档，必要时自动创建。`safety_snapshot_id` 可用于恢复原草稿，`previous_head_snapshot_id` 仍表示原来的存档指针。用 `afs rollback --ws <ID> --history --json` 或历史页查看记录。回滚保护点保存在同一工作区，整库丢失或删除本区后无法靠它恢复。
 - `afs project add-repo <PROJECT_ID> --rel <REL> --origin <PATH> [--ref <REV>]`：向项目显式登记一个仓库基线（`rel_path` 必须是安全的相对路径，`--ref` 默认 `HEAD`）。
 - `afs repo add --ws <ID> --rel <REL> --origin <PATH> [--ref <REV>] [--include-local]`：将后加入的仓库显式绑定到已有工作区 `work/<REL>`（不覆盖已有非空路径），默认干净提交基线，同时按该子仓 lockfile 自动挂载匹配的 `env_base`。
 - `afs project add-repo <PROJECT_ID> --url <URL> [--rel <REL>] [--ref <REV>]` 与 `afs repo add --ws <ID> --url <URL> [--rel <REL>] [--ref <REV>]`：通过 Git URL 绑定仓库（也支持直接把 URL 传给 `--origin` 或省略 `--rel` 自动推导为 `repos/<repo-name>`）；内部复用缓存镜像与干净 `git_base`，`--url` 模式不支持 `--include-local`。
@@ -185,7 +189,7 @@ Project 用于沉淀长期规范、仓库清单与常用默认工作区；单个
 | 已预检 | 预检通过并记录了计划，尚未写入目标。 | 核对目标后确认。重新打开时会填回上次的目标，需重新预检。 |
 | 已交付 | 已在源仓库创建本地审阅分支，或把已发布文件导出到指定目录。 | 查看实际分支、目录和时间。后续预检不会抹掉已成功的交付。 |
 
-Git 交付按仓库显示真实路径、审阅分支及定稿提交。只有定稿提交出现在源仓库本地 `main` 的提交历史中，才显示「已合入 main」。不依赖工作区当前分支，审阅分支后续移动或删除时仍核对原提交。压缩合并、变基或拣选可能改写提交，内容相同也可能显示「未合入 main」。没有本地 `main` 或证据不足时单独提示。目录导出不涉及合并。交付详情提供刷新按钮，从其他应用返回时也会复核可见版本。检查只读，不访问远端。
+Git 交付按仓库显示实际交付位置、审阅分支状态和核验时间。`afs delivery show <DELIVERY_ID> --json` 与工作台分别展示原提交是否可从本地 `main` 到达，以及当前整棵文件树是否相同。压缩合并、变基和拣选后可能显示「当前内容一致，main 未包含原提交」。历史已合入时，后续提交也可能令文件树发生变化。两者都不代表远端推送状态。没有本地 `main` 或证据不足时单独提示。
 
 接口保留 `delivery.status` 原有语义。版本列表的每个条目和详情的 `delivery` 增加 `progress`，其中 `stage` 为 `frozen`、`planned` 或 `applied`。`primary` 给出主要目标，`latest_attempt` 给出最近尚未成功的操作。详情中的 Git 计划带有 `git_targets`，逐仓显示 `main_status` 和 `branch_status`。列表不读取完整文件清单，不启动 Git。
 

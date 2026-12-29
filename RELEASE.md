@@ -1,6 +1,6 @@
-# AetherFS 2.0.0-rc.1
+# AetherFS 2.0.0-rc.2
 
-macOS arm64 · 本机 APFS · 当前源码使用 SQLite schema 5
+macOS arm64 · 本机 APFS · 当前源码使用 SQLite schema 6
 
 本轮修改为本地源码，未发布新的安装包。`8af36ec` 对应的旧版程序使用 schema 3。首次打开非空旧库会写入备份并升级，切勿混用两个版本。先按下方流程演练完整回退。旧依赖底座必须用独立可信的原始依赖树重新运行相同的 `afs env build` 完成校验。没有可验证的原始内容时保留旧版本和完整副本。
 
@@ -11,10 +11,10 @@ macOS arm64 · 本机 APFS · 当前源码使用 SQLite schema 5
 将两个压缩包、外部 SHA256SUMS 放在同一目录。在该目录核对摘要并解压到一个新位置。目录一经初始化请勿搬移。
 
 ```bash
-shasum -a 256 -c AetherFS-2.0.0-rc.1-SHA256SUMS
+shasum -a 256 -c AetherFS-2.0.0-rc.2-SHA256SUMS
 mkdir AetherFS-install
-tar -xzf AetherFS-2.0.0-rc.1-macos-arm64.tar.gz -C AetherFS-install
-cd AetherFS-install/AetherFS-2.0.0-rc.1
+tar -xzf AetherFS-2.0.0-rc.2-macos-arm64.tar.gz -C AetherFS-install
+cd AetherFS-install/AetherFS-2.0.0-rc.2
 shasum -a 256 -c SHA256SUMS
 ./bin/afs --version
 ./bin/afs-rc status --json
@@ -32,6 +32,12 @@ shasum -a 256 -c SHA256SUMS
 - 空间不足时停止写入并在卷上释放无关空间。保留整个数据目录的副本，运行同一入口的 `repair --json` 并查看 `errors` 和 `warnings`，再检查 `status --json`。如有未决日志、损坏记录或隔离文件，先核对内容，不要删除 `quarantine/` 或强行 GC。 中断时若保留了未提交的新目录，修复报告会说明位置。`quarantine/*.uncommitted` 保留至人工核对，GC 会跳过它。
 - 普通文件保存内容、权限和修改时间。未承诺保留 xattr、ACL、硬链接关系、特殊文件、非 UTF-8 路径或外部 Git 对象库。请勿对数据库、虚拟机镜像等持续写入的数据直接使用。APFS 共享块随写入变化，逻辑字节数和去重对象数不等于实测物理节省。
 - 未验证整机断电、跨卷与大规模长期运行。请勿混用版本或把独立试点目录当成唯一备份。源码构建需要 Rust 1.88 或以上、锁定依赖、Git，验收脚本还需要 Node.js 与 macOS 命令行工具。
+
+## 构建与兼容性
+
+`afs --version` 仍提供简短版本号。`afs version --json` 可只读检查版本、提交、源码摘要、运行配置、数据库结构和可升级范围。`--build-only` 跳过数据目录。工作台设置显示同一组信息。源码摘要针对 Cargo 清单、锁文件、各 crate 源码及静态资源。试用包的 `BUILD.json` 记录构建身份，归档校验清单覆盖全部分发文件。复制的源码缺少可核实的提交时以摘要为准。
+
+本版本直接读取结构 6。打开旧库前先保留旧程序和整库副本。通过 `python3 tools/verify-upgrade.py <新程序> <结构3程序> <结构5程序>` 可在临时目录演练升级、旧版拒绝、原路径恢复和升级后新工作保留。结构 4 在脚本中由结构 5 的空素材库样本合成，恢复后由结构 5 程序验证。
 
 ## 已有数据的升级演练与回退
 
@@ -52,12 +58,14 @@ export RUSTFLAGS='-D warnings'
 cargo test --release --locked --offline --workspace --no-fail-fast
 cargo build --release --locked --offline
 node tools/verify-rc.mjs target/release/afs
+node tools/verify-retention.mjs target/release/afs
+node tools/verify-ui.cjs target/release/afs --protection --alias
 bash tools/verify-space.sh target/release/afs
 bash tools/package-rc.sh /tmp/afs-fresh-release
-node tools/verify-trial.mjs /tmp/afs-fresh-release/AetherFS-2.0.0-rc.1-macos-arm64.tar.gz
+node tools/verify-trial.mjs /tmp/afs-fresh-release/AetherFS-2.0.0-rc.2-macos-arm64.tar.gz
 ```
 
-完整演练使用 `node tools/verify-rc.mjs target/release/afs /path/to/previous-v2-afs /path/to/repo-a /path/to/repo-b /path/to/repo-c`。旧程序须为 schema 2、3 或 4 的原始可执行文件，传 `-` 可略过升级演练。提供三个干净、受信任且独立的本地 Git 仓库。脚本仅读取原目录并在副本中演练，最终核对三个来源的完整文件摘要。
+完整演练使用 `node tools/verify-rc.mjs target/release/afs /path/to/previous-v2-afs /path/to/repo-a /path/to/repo-b /path/to/repo-c`。旧程序须为 schema 2、3、4 或 5 的原始可执行文件，传 `-` 可略过升级演练。提供三个干净、受信任且独立的本地 Git 仓库。脚本仅读取原目录并在副本中演练，最终核对三个来源的完整文件摘要。
 
 ## 共享素材验收与恢复
 

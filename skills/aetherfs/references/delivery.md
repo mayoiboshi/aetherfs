@@ -9,7 +9,8 @@ afs fork --from <snap> [--name <n>] --json
 ```
 
 - `checkpoint` captures a verified content manifest and separate Git recovery data, including local commits, index and stash. Mounted dependency contents are preserved. Only verified, scaffold-owned `work/scratch/` is excluded. Keep this version on a separate AETHERFS_HOME because older GC cannot see the Git references.
-- `rollback`: restores `work/` from snapshot `--to <snap>` (previous head is tracked in the result).
+- Preview with `afs rollback --ws <id> --to <snap> --dry-run --json`. Check the affected files, Git refs, index and excluded paths. Only restore an authorized target. Pass `--confirm <confirmation>` to reject changes after review. The result keeps `previous_head_snapshot_id` separate from the verified `safety_snapshot_id`. Inspect `afs rollback --ws <id> --history --json` after interruption. Both snapshots remain local to the workspace.
+- A delivery receipt is historical. Inspect `plans[].git_targets` on `afs delivery show` to distinguish original commit ancestry, the current local main tree, the review branch and observation time. Identical trees alone cannot establish retained history or a remote push.
 - `fork`: creates a brand-new independent COW workspace from `<snap>`; returns a new `ws_id` under `paths` and `workspace`. Ideal for exploring alternative approaches in parallel.
 
 ### 5. Diff snapshots or live state
