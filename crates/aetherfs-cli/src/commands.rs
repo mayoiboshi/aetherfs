@@ -255,6 +255,19 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                 );
                 Ok(CommandOutput::ok(serde_json::to_value(result)?, human))
             }
+            ProjectCommand::Deletions { id, pending } => {
+                let batches=mgr.store().db().project_deletions(id.as_deref(),pending)?;
+                if id.is_some() && batches.is_empty() && !pending {
+                    return Err(WorkspaceError::NotFound("Unknown project deletion batch".into()));
+                }
+                let mut text=String::new();
+                for b in &batches {
+                    text.push_str(&format!("{} · {} · {:?} · committed={}\n",b.batch_id,b.project_id,b.status,b.committed));
+                    for item in &b.items {text.push_str(&format!("  {} · {}\n",item.ws_id,item.progress));}
+                    if !b.terminal() {text.push_str("  Review the paths before running afs repair.\n");}
+                }
+                Ok(CommandOutput::ok(json!({"batches":batches}),text))
+            }
             ProjectCommand::Delete(del) => {
                 if del.dry_run {
                     let check = mgr.project_delete_preflight(&del.project_id)?;
@@ -272,13 +285,19 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                 let res = mgr.project_delete_checked(
                     &del.project_id, del.delete_workspaces, del.force, del.confirm.as_deref()
                 )?;
-                let human = format!(
+                let mut human = format!(
                     "Project {} ({}) deleted (workspaces deleted: {}, workspaces detached: {}). Original repositories are untouched.\n",
                     res.project_id,
                     res.name,
                     res.deleted_workspaces.len(),
                     res.detached_workspaces.len()
                 );
+                if let Some(batch)=&res.batch {
+                    human.push_str(&format!("Batch {} · {:?}\n",batch.batch_id,batch.status));
+                    if !batch.terminal() {
+                        human.push_str("Metadata committed. Physical cleanup is incomplete. Review afs project deletions --pending before afs repair.\n");
+                    }
+                }
                 Ok(CommandOutput::ok(serde_json::to_value(&res)?, human))
             }
         },

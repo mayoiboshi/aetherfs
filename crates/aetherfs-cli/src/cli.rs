@@ -247,6 +247,14 @@ pub enum ProjectCommand {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Inspect project deletion batches, including interrupted operations.
+    Deletions {
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        pending: bool,
+    },
+
     /// Delete a project grouping (optionally deleting its workspaces too).
     #[command(visible_alias = "rm")]
     Delete(ProjectDeleteArgs),

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::CasError;
 
 /// Latest supported SQLite metadata schema.
-pub const CURRENT_SCHEMA_VERSION: i32 = 5;
+pub const CURRENT_SCHEMA_VERSION: i32 = 6;
 
 fn default_json_array() -> String {
     "[]".to_string()
@@ -719,6 +719,13 @@ impl MetaDb {
                  VALUES (5,'v5_project_assets',?1)", [now_rfc3339()],
             )?;
         }
+        if user_version < 6 {
+            tx.execute_batch(crate::project_deletion::SCHEMA)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version,name,applied_at)
+                 VALUES (6,'v6_project_deletion_batches',?1)", [now_rfc3339()],
+            )?;
+        }
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
         Ok(())
     }
@@ -1237,6 +1244,15 @@ impl MetaDb {
 
     pub fn delete_workspace_recorded(&self, ws_id: &str, op: Option<&str>) -> Result<bool, CasError> {
         let tx = self.unchecked_transaction()?;
+        let removed = Self::remove_workspace_rows(&tx, ws_id)?;
+        if let Some(op) = op {
+            tx.execute("INSERT INTO deletion_commits VALUES (?1,?2)", [op,ws_id])?;
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    pub(crate) fn remove_workspace_rows(tx: &rusqlite::Transaction<'_>, ws_id: &str) -> Result<bool, CasError> {
         tx.execute(
             "DELETE FROM apply_plans WHERE ws_id = ?1 OR delivery_id IN (SELECT delivery_id FROM deliveries WHERE ws_id = ?1)",
             params![ws_id],
@@ -1283,10 +1299,6 @@ impl MetaDb {
             ),
             params![ws_id, now_rfc3339()],
         )?;
-        if let Some(op) = op {
-            tx.execute("INSERT INTO deletion_commits VALUES (?1,?2)", [op,ws_id])?;
-        }
-        tx.commit()?;
         Ok(removed)
     }
 

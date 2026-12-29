@@ -138,6 +138,8 @@ pub struct DeleteProjectPreflight {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeleteProjectResult {
+    #[serde(default)]
+    pub batch: Option<aetherfs_cas::BatchReceipt>,
     pub project_id: String,
     pub name: String,
     pub detached_workspaces: Vec<String>,

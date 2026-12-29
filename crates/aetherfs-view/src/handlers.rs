@@ -672,6 +672,8 @@ pub(crate) async fn activity(State(home): State<AetherHome>) -> Result<Json<Valu
             workspaces.push(value);
         }
         Ok(Json(json!({
+            "pending_deletions": mgr.store().db().project_deletions(None,true)
+                .map_err(|e| view_error_response(ViewError::Cas(e)))?,
             "build": aetherfs_cas::BuildInfo::new(cfg!(feature = "dev-instance"),
                 Some(mgr.store().db().schema_version().map_err(|e| view_error_response(ViewError::Cas(e)))?)),
             "workspaces": workspaces,
@@ -947,6 +949,23 @@ pub(crate) async fn workspace_delete_preflight(
     })
     .await
     .map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
+}
+
+#[derive(Deserialize)]
+pub(crate) struct BatchesQuery {
+    id: Option<String>,
+    #[serde(default)]
+    pending: bool,
+}
+
+pub(crate) async fn project_deletions(State(home): State<AetherHome>,Query(q):Query<BatchesQuery>)
+    -> Result<Json<Value>, Response> {
+    tokio::task::spawn_blocking(move || {
+        let mgr=WorkspaceManager::open(home).map_err(workspace_error_response)?;
+        let batches=mgr.store().db().project_deletions(q.id.as_deref(),q.pending)
+            .map_err(|e|view_error_response(ViewError::Cas(e)))?;
+        Ok(Json(json!({"batches":batches})))
+    }).await.map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
 }
 
 pub(crate) async fn project_delete_preflight(

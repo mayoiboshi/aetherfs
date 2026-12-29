@@ -204,12 +204,12 @@ function upgrade(){
   const draft=join(ws.paths.work,"scratch","local.txt")
   fs.writeFileSync(draft,"legacy scratch")
   const priorSchema=sql(home,"PRAGMA user_version")
-  assert.ok(["2","3","4"].includes(priorSchema))
+  assert.ok(["2","3","4","5"].includes(priorSchema))
   const saved=join(base,"backup")
   run("/bin/cp",["-Rp",home,saved])
   const before=digest(saved)
   at(bin,home,"status")
-  assert.equal(sql(home,"PRAGMA user_version"),"5")
+  assert.equal(sql(home,"PRAGMA user_version"),String(at(bin,home,"version").schema_max))
   const backups=fs.readdirSync(join(home,"backups")).filter(n=>n.startsWith("meta-v"+priorSchema+"-"))
   assert.equal(backups.length,1)
   const backup=join(home,"backups",backups[0])
@@ -227,7 +227,7 @@ function upgrade(){
   assert.equal(sql(home,"SELECT head_snapshot_id FROM workspaces WHERE ws_id='"+id+"'"),snap)
   assert.equal(file(p),"previous")
   assert.equal(file(draft),"legacy scratch")
-  console.log("PASS  v"+priorSchema+" to v5 with database backup, scratch policy, cold restore and same-path rollback")
+  console.log("PASS  v"+priorSchema+" to current with database backup, scratch policy, cold restore and same-path rollback")
 }
 
 function verifyProjects(){

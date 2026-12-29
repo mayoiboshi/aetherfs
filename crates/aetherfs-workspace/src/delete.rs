@@ -613,7 +613,10 @@ impl WorkspaceManager {
         &self,
         ws_id: &str,
     ) -> Result<(aetherfs_apfs::OperationLock, aetherfs_apfs::OperationLock), WorkspaceError> {
-        self.get_workspace(ws_id)?;
+        let ws = self.get_workspace(ws_id)?;
+        if let Some(project) = &ws.project_id {
+            self.check_pending_deletion(project)?;
+        }
         let maintenance = self.home().maintenance_guard(false)?;
         let path = self.home().workspaces_dir().join(format!(".{ws_id}.lock"));
         let lease = try_operation_lock(&path, true).map_err(|e| {
@@ -786,7 +789,26 @@ impl WorkspaceManager {
         force: bool,
         expected: Option<&str>,
     ) -> Result<DeleteProjectResult, WorkspaceError> {
+        self.execute_project_deletion(
+            project_id,
+            delete_workspaces,
+            force,
+            expected,
+            |_, _| Ok(()),
+        )
+    }
+
+    pub(crate) fn execute_project_deletion(
+        &self,
+        project_id: &str,
+        delete_workspaces: bool,
+        force: bool,
+        expected: Option<&str>,
+        observe: impl Fn(&str, usize) -> Result<(), aetherfs_cas::CasError>,
+    ) -> Result<DeleteProjectResult, WorkspaceError> {
+        let _maintenance = self.home().maintenance_guard(false)?;
         let _library = self.asset_lock(project_id)?;
+        self.check_pending_deletion(project_id)?;
         let detail = self.project_show(project_id)?;
         if !self.store.db().project_assets(project_id)?.is_empty() {
             return Err(WorkspaceError::PolicyRefusal {
@@ -796,8 +818,6 @@ impl WorkspaceManager {
                 next_command: Some(format!("afs asset list --project {project_id}")),
             });
         }
-        let mut deleted_workspaces = Vec::new();
-
         if delete_workspaces {
             let mut ids: Vec<_> = detail.workspaces.iter().map(|c| c.ws_id.as_str()).collect();
             ids.sort();
@@ -812,18 +832,76 @@ impl WorkspaceManager {
             for w in &check.workspaces {
                 Self::require_clean(w, force)?;
             }
-            for id in ids {
-                self.delete_locked(id)?;
-                deleted_workspaces.push(id.to_owned());
+            let db = self.store.db();
+            let home = self.home();
+            let members = ids
+                .iter()
+                .map(|id| -> Result<_, WorkspaceError> {
+                    let mut paths = self.workspace_view_paths(id)?;
+                    paths.extend(
+                        db.list_delivery_ids_for_workspace(id)?
+                            .into_iter()
+                            .map(|d| home.delivery_dir(&d)),
+                    );
+                    Ok(aetherfs_cas::DeletionMember::capture(
+                        home,
+                        id,
+                        paths,
+                        crate::links::deletion_links(home, id),
+                    )?)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let batch_id = format!("del-project-{}", random_hex(12));
+            let mut batch = db.start_project_deletion(home, &batch_id, &detail.project, members)?;
+            let attempted = (|| -> Result<(), aetherfs_cas::CasError> {
+                for i in 0..ids.len() {
+                    observe("before-move", i)?;
+                    batch.stage(home, db, i)?;
+                    observe("moved", i)?;
+                }
+                observe("before-commit", ids.len())?;
+                batch.commit(home, db)?;
+                observe("committed", ids.len())?;
+                Ok(())
+            })();
+            let receipt =
+                db.resolve_project_deletion(home, &batch_id, |i| observe("cleanup", i))?;
+            if !receipt.committed {
+                let restored = receipt.status == aetherfs_cas::BatchStatus::Restored;
+                return Err(WorkspaceError::PolicyRefusal {
+                    code: if restored {
+                        "PROJECT_DELETE_RESTORED"
+                    } else {
+                        "PROJECT_DELETE_NEEDS_REVIEW"
+                    },
+                    message: format!(
+                        "Batch {batch_id} did not commit ({:?}): {}",
+                        receipt.status,
+                        attempted.err().map(|e| e.to_string()).unwrap_or_default()
+                    ),
+                    recovery: if restored {
+                        "All workspace directories were restored. Resolve the cause before retrying.".into()
+                    } else {
+                        "Preserve both paths and review the batch before running afs repair.".into()
+                    },
+                    next_command: Some(format!("afs project deletions --id {batch_id}")),
+                });
             }
+            return Ok(DeleteProjectResult {
+                project_id: project_id.into(),
+                name: detail.project.name,
+                detached_workspaces: Vec::new(),
+                deleted_workspaces: ids.into_iter().map(str::to_owned).collect(),
+                batch: Some(receipt),
+            });
         }
-
         let detached_workspaces = self.store.db().delete_project(project_id)?;
         Ok(DeleteProjectResult {
-            project_id: project_id.to_string(),
+            project_id: project_id.into(),
             name: detail.project.name,
             detached_workspaces,
-            deleted_workspaces,
+            deleted_workspaces: Vec::new(),
+            batch: None,
         })
     }
 }

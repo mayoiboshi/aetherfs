@@ -40,6 +40,12 @@ if LC_ALL=C dd if=/dev/urandom of="$mnt/fill" bs=65536 count=2048 2>"$tmp/dd.err
     exit 1
 fi
 grep -qi 'No space left on device' "$tmp/dd.err"
+if "$afs" rollback --ws "$id" --to "$snap" --json --json-errors >"$tmp/rollback-failure" 2>&1; then
+    echo "Unexpected rollback success at ENOSPC" >&2
+    exit 1
+fi
+grep -Eiq 'space left|disk is full|disk I/O error|os error 28|SQLITE_FULL' "$tmp/rollback-failure" || { head -c 400 "$tmp/rollback-failure"; exit 1; }
+[[ "$(head -c 64 "$work/important")" == uncommitted ]]
 if "$afs" dehydrate --ws "$id" --json --json-errors >"$tmp/failure" 2>&1; then
     echo "Unexpected dehydrate success at ENOSPC" >&2
     exit 1

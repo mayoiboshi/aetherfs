@@ -1014,7 +1014,7 @@ async function submitDeleteProject(force) {
   m.busyConflict = false;
   renderModal();
   try {
-    await apiFetch(
+    const result = await apiFetch(
       "/api/projects/" + encodeURIComponent(projectId) +
       "?delete_workspaces=" + (deleteWsFlag ? "true" : "false") +
       "&force=" + (useForce ? "true" : "false") + (deleteWsFlag ? "&confirm="+encodeURIComponent(m.preflight.confirmation) : ""),
@@ -1037,7 +1037,11 @@ async function submitDeleteProject(force) {
         clearSelectedWorkspaceView();
       }
     }
-    toast(L("已删除项目「", "Deleted project \"") + projectName + L("」", "\""), "success");
+    if (result.batch && result.batch.status !== "completed") {
+      toast(L("已解除项目登记，文件清理未完成。请查看侧栏的批次记录。", "Project removed. Cleanup is incomplete. See the batch in the sidebar."), "error");
+    } else {
+      toast(L("已删除项目「", "Deleted project \"") + projectName + L("」", "\""), "success");
+    }
   } catch (err) {
     if (!state.modal || state.modal.kind !== "deleteProject" || state.modal.projectId !== projectId) return;
     const cur = state.modal;

@@ -251,7 +251,15 @@ function renderSidebarTree() {
   } else if (!standalone.length && !projects.length) {
     blocks.push('<div class="soft" style="padding:2px 8px 8px;font-size:12px">' + esc(t("noMatched")) + "</div>");
   }
-  document.getElementById("sidebarTree").innerHTML = blocks.join("");
+  const pending = (state.status?.pending_deletions || []).map(b => {
+    const label = b.status==="needs_review" ? L("需要核对", "Review required") :
+      b.committed ? L("已提交，待清理", "Committed, cleanup pending") : L("尚未提交", "Not committed");
+    return '<details class="retention-group" style="font-size:12px;margin:0 12px"><summary>'+esc(b.name+" · "+label)+'</summary>'+
+      '<p>'+esc(b.committed ? L("项目记录已移除。","Project records removed.") : L("项目记录仍保留。","Project records retained."))+'</p>'+
+      '<code>'+esc(b.batch_id)+'</code><ul>'+b.items.map(item=>'<li>'+esc(item.ws_id+" · "+item.progress)+'</li>').join("")+'</ul>'+
+      '<p>'+esc(L("核对后用 afs repair 继续恢复。","Review the batch before running afs repair."))+'</p></details>';
+  });
+  document.getElementById("sidebarTree").innerHTML = pending.join("") + blocks.join("");
   restoreSidebarFocus(anchor);
 }
 

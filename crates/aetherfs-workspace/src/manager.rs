@@ -41,10 +41,24 @@ impl WorkspaceManager {
         self.store.home()
     }
 
+    pub(crate) fn check_pending_deletion(&self, project:&str)->Result<(),WorkspaceError> {
+        if self.store.db().unfinished_project_deletion(project)? {
+            return Err(WorkspaceError::PolicyRefusal{
+                code:"PROJECT_DELETE_PENDING",message:"A project removal still needs recovery".into(),
+                recovery:"Review pending batches, then run afs repair".into(),
+                next_command:Some("afs project deletions --pending".into()),
+            });
+        }
+        Ok(())
+    }
+
     pub fn workspace_guard(
         &self, ws_id: &str, exclusive: bool,
     ) -> Result<(aetherfs_apfs::OperationLock, aetherfs_apfs::OperationLock), WorkspaceError> {
         let maintenance = self.home().maintenance_guard(false)?;
+        if let Some(ws)=self.store.db().get_workspace(ws_id)? && let Some(pid)=ws.project_id {
+            self.check_pending_deletion(&pid)?;
+        }
         let paths = self.workspace_paths(ws_id)?;
         let path = self.home().workspaces_dir().join(format!(".{ws_id}.lock"));
         if !paths.root.is_dir() {

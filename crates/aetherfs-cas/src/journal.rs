@@ -272,6 +272,9 @@ pub(crate) fn repair_with_db(
 ) -> Result<RepairReport, CasError> {
     let _guard = home.maintenance_guard(true)?;
     let mut report = RepairReport::default();
+    if let Some(db) = db {
+        db.repair_project_deletions(home, &mut report)?;
+    }
     let entries = store.list()?;
 
     // Surface unreadable/corrupt `.json` journal files explicitly in `report.errors`.

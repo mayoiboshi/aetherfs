@@ -1814,6 +1814,11 @@ async fn test_14_delete_workspace_and_project_endpoints() {
     assert_eq!(cascade_ok.status, 200, "body: {}", cascade_ok.text());
     assert_eq!(cascade_ok.json()["deleted_workspaces"].as_array().unwrap().len(), 1);
     assert_eq!(cascade_ok.json()["deleted_workspaces"][0], child_ws);
+    let batch = cascade_ok.json()["batch"].clone();
+    assert_eq!(batch["status"],"completed");
+    let receipts=bearer_get(srv.addr,&format!("/api/project-deletions?id={}",batch["batch_id"].as_str().unwrap()),&srv.token).await;
+    assert_eq!(receipts.json()["batches"][0],batch);
+    assert_eq!(bearer_get(srv.addr,"/api/project-deletions?pending=true",&srv.token).await.json()["batches"],json!([]));
     assert!(!child_root.exists());
     assert!(proj_root.join("root-marker.txt").is_file(), "project root_path untouched");
     assert_eq!(git_out(&origin_sub, &["rev-parse", "HEAD"]), origin_sub_head);
