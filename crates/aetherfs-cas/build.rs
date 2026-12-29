@@ -55,6 +55,12 @@ fn revision(root: &Path, digest: &str) -> Option<String> {
             let path = root.join(p);
             if path.is_file() {
                 println!("cargo:rerun-if-changed={}", path.display());
+            } else if r.starts_with("refs/") {
+                // A packed branch has no loose file until the next commit.
+                // Watch its nearest existing parent, including nested branches.
+                if let Some(parent) = path.ancestors().skip(1).find(|p| p.is_dir()) {
+                    println!("cargo:rerun-if-changed={}", parent.display());
+                }
             }
         }
     }

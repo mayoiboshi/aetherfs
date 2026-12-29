@@ -20,7 +20,8 @@ const servers = new Set()
 
 function unpack(label) {
   const root = mkdir(join(scratch, label))
-  run(root, "/usr/bin/tar", ["-xzf", archive, "--strip-components=1"])
+  if (fs.statSync(archive).isDirectory()) run(root,"/bin/cp",["-Rp",archive+"/.",root])
+  else run(root, "/usr/bin/tar", ["-xzf", archive, "--strip-components=1"])
   for (const forbidden of ["trial-home", "rc-home", "trial-ui.pid", "demo-origin", "trial-ui.log"]) {
     assert.equal(fs.existsSync(join(root, forbidden)), false, forbidden)
   }
