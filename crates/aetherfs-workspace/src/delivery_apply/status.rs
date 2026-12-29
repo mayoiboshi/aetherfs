@@ -142,3 +142,65 @@ impl DeliveryDetail {
             .collect()
     }
 }
+
+impl DeliveryDetail {
+    /// A preview, a revoked delivery and a local publication are never proof
+    /// that the destination still contains these bytes.
+    pub(crate) fn verified_exports(
+        &self,
+        home: &Path,
+        exports: &mut std::collections::BTreeSet<(String, String)>,
+    ) {
+        if self.delivery.is_revoked() {
+            return;
+        }
+        for plan in &self.plans {
+            if plan.mode != "directory"
+                || !matches!(plan.status.as_str(), "applied" | "completed")
+                || plan.ws_id != self.delivery.ws_id
+                || plan.delivery_id != self.delivery.delivery_id
+            {
+                continue;
+            }
+            let Ok(body) = serde_json::from_str::<FrozenPlanBody>(&plan.plan_json) else {
+                continue;
+            };
+            let Some(target) = plan.target_dir.as_deref().map(Path::new) else {
+                continue;
+            };
+            let Some(anchor) = &body.directory_anchor else {
+                continue;
+            };
+            // A previously nonexistent destination was pinned to its existing parent.
+            if body.mode != "directory"
+                || plan.target_dir != body.target_dir
+                || !target.is_absolute()
+                || target.starts_with(home)
+                || !target.starts_with(&anchor.path)
+                || !TargetAnchor::matches(&body.directory_anchor, &anchor.path)
+                || target.canonicalize().ok().as_deref() != Some(target)
+            {
+                continue;
+            }
+            for file in body.files {
+                if !self.artifacts.iter().any(|v| {
+                    v.rel_path == file.rel_path
+                        && v.version_id == file.version_id
+                        && v.blob_hash == file.blob_hash
+                }) {
+                    continue;
+                }
+                let Ok(p) = crate::git_util::safe_join_rel(target, &file.rel_path) else {
+                    continue;
+                };
+                if p.symlink_metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() as i64 == file.size_bytes)
+                    && p.canonicalize().ok().as_ref() == Some(&p)
+                    && aetherfs_cas::hash_file(&p).is_ok_and(|h| h == file.blob_hash)
+                {
+                    exports.insert((file.rel_path, file.blob_hash));
+                }
+            }
+        }
+    }
+}

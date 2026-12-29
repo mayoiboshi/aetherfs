@@ -181,7 +181,7 @@ fn workspace_delete_busy_and_unsaved_guards_block_without_force() {
     assert!(forced.removed_dir);
     assert_origin_untouched(&origin, &base_commit);
 
-    // 3. Unpublished file in legacy outputs/ triggers refusal; publishing it clears the refusal.
+    // 3. Neither an output nor its local publication survives deletion. Verify an actual export.
     let ws2 = spawn_git_ws(&mgr, &origin, None);
     let id2 = ws2.workspace.ws_id.clone();
     fs::write(ws2.paths.outputs.join("report.md"), b"# draft report\n").unwrap();
@@ -195,6 +195,16 @@ fn workspace_delete_busy_and_unsaved_guards_block_without_force() {
         summary: None,
     })
     .unwrap();
+    let check=mgr.workspace_delete_preflight(&id2).unwrap();
+    assert!(check.risks.iter().any(|r|r.kind=="local_publication"));
+    assert_eq!(mgr.workspace_delete(&id2,false).unwrap_err().exit_code(),3);
+    let release=mgr.delivery_create(DeliveryCreateRequest{
+        ws_id:id2.clone(),title:"Output".into(),summary:None,evidence:vec![],commit_message:None,branch:None,
+    }).unwrap();
+    let plan=mgr.apply_delivery_dry_run(DeliveryApplyDryRunRequest{
+        delivery_id:release.delivery.delivery_id.clone(),branch:None,target_dir:Some(tmp.path().join("outside")),
+    }).unwrap();
+    mgr.apply_delivery_confirm(&release.delivery.delivery_id,&plan.plan_id.unwrap()).unwrap();
     let res = mgr.workspace_delete(&id2, false).unwrap();
     assert!(res.removed_dir);
     assert_origin_untouched(&origin, &base_commit);

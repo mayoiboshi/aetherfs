@@ -155,6 +155,12 @@ impl WorkspaceManager {
         Ok(blob_hash.to_string())
     }
 
+    pub(crate) fn live_entries(&self, ws_id: &str) -> Result<Vec<SnapshotEntry>, WorkspaceError> {
+        let paths = self.workspace_paths(ws_id)?;
+        let skip = self.managed_scratch(ws_id, &paths.work)?;
+        self.scan_entries(&paths.work, &paths.outputs, None, &[], skip)
+    }
+
     pub(crate) fn verify_entries(
         &self, work: &Path, outputs: &Path, expected: &[SnapshotEntry], skip_scratch: bool,
     ) -> Result<(), WorkspaceError> {

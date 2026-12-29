@@ -17,6 +17,8 @@ use crate::types::{
 use crate::{WorkspaceError, WorkspaceManager};
 
 const PREFLIGHT_FILE_LIMIT: usize = 50;
+mod history;
+use history::Exports;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ImportBaseline {
@@ -205,7 +207,7 @@ impl WorkspaceManager {
         Ok(())
     }
 
-    fn ordinary_changes(&self, id: &str) -> Result<Vec<String>, WorkspaceError> {
+    fn ordinary_changes(&self, id: &str, exports: &Exports) -> Result<Vec<String>, WorkspaceError> {
         let Some(baseline) = self.store.db().workspace_baseline(id)? else {
             return Ok(vec!["[missing import baseline]".into()]);
         };
@@ -232,7 +234,12 @@ impl WorkspaceManager {
         }
         let mut changes = Vec::new();
         for (name, sig) in live {
-            if old.remove(&name).as_ref() != Some(&sig) {
+            let prior = old.remove(&name);
+            if prior.as_ref() != Some(&sig) {
+                if prior.is_none() && let Some(sub) = name.strip_prefix("artifacts/")
+                    && sig.starts_with("file:") && exports.contains(sub, sig.rsplit(':').next().unwrap_or_default()) {
+                    continue;
+                }
                 changes.push(name);
             }
         }
@@ -269,7 +276,8 @@ impl WorkspaceManager {
         let mut unpublished_files = Vec::new();
 
         if ws.state == "active" && paths.work.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            let changes = self.ordinary_changes(ws_id)
+            let exports = self.verified_exports(ws_id)?;
+            let changes = self.ordinary_changes(ws_id,&exports)
                 .unwrap_or_else(|e| vec![format!("[cannot verify files: {e}]")]);
             unsaved_file_total += changes.len();
             unsaved_files.extend(changes.into_iter().take(PREFLIGHT_FILE_LIMIT));
@@ -315,9 +323,9 @@ impl WorkspaceManager {
 
                 let status = git_command(&repo_dir)
                     .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                    .args(["status", "--porcelain=v1", "-z"])
+                    .args(["status", "--porcelain=v1", "--untracked-files=all", "-z"])
                     .output();
-                if let Some(output) = status.ok().filter(|out| out.status.success()) {
+                if let Some(output) = status.ok().filter(|out| out.status.success() && out.stderr.is_empty()) {
                     let tokens: Vec<&[u8]> = output
                         .stdout
                         .split(|byte| *byte == 0)
@@ -342,6 +350,10 @@ impl WorkspaceManager {
                         } else {
                             format!("{rel}/{file_rel}")
                         };
+                        if x == '?' && full_path.starts_with("artifacts/")
+                            && exports.covers_file(&paths.work,&full_path) {
+                            continue;
+                        }
                         repo_has_changes = true;
                         unsaved_file_total += 1;
                         if unsaved_files.len() < PREFLIGHT_FILE_LIMIT {
@@ -368,10 +380,10 @@ impl WorkspaceManager {
             }
             dirty_repos = dirty_repo_set.into_iter().collect();
 
-            for file in self.list_deliverable_files(&ws.ws_id)? {
-                if !file.published {
-                    unpublished_files.push(format!("{}/{}", file.source_dir, file.rel_path));
-                }
+            self.check_outputs(&ws.ws_id, &paths, &exports, &mut unpublished_files, &mut risks)
+                .unwrap_or_else(|_| risks.push(RetentionRisk::local("unverified_output",None,"outputs","verify_files")));
+            if self.check_local_history(&ws, baseline.as_ref(), &exports, &mut risks).is_err() {
+                risks.push(RetentionRisk::local("unverified_history",None,"snapshots","review_history"));
             }
         } else {
             unsaved_files.push("[offline or missing workspace, verify its contents first]".into());
@@ -389,7 +401,7 @@ impl WorkspaceManager {
             .list_delivery_ids_for_workspace(ws_id)?
             .len();
 
-        let has_unsaved = !dirty_repos.is_empty()
+        let has_unsaved = !risks.is_empty() || !dirty_repos.is_empty()
             || !unsaved_files.is_empty()
             || !unfrozen_commits.is_empty()
             || !unpublished_files.is_empty();
@@ -434,9 +446,8 @@ impl WorkspaceManager {
         if check.can_delete_directly {
             return Ok(());
         }
-        let reasons: Vec<_> = check
-            .unsaved_files
-            .iter()
+        let reasons: Vec<_> = check.risks.iter().map(|r| &r.path)
+            .chain(&check.unsaved_files)
             .chain(&check.dirty_repos)
             .chain(&check.unfrozen_commits)
             .chain(&check.unpublished_files)
