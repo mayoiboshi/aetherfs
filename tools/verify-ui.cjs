@@ -1160,6 +1160,10 @@ async function checkRepositoryScopes({page,url,button}) {
       assert.equal(await page.getAttribute('html','lang'),'en')
       assert.equal(await page.getAttribute('html','data-theme'),'dark')
     }
+    const scope=await page.locator('[data-checkpoint-scope]').innerText()
+    assert.ok(scope.includes(lang==='en'?'Freeze Delivery':'保存定稿'))
+    assert.ok(scope.includes(lang==='en'?'Managed scratch':'托管临时目录'))
+    assert.doesNotMatch(scope,/Save Snapshot/)
     for(const width of [1440,1120,1024,768,430,360]) {
       await page.setViewportSize({width,height:800})
       await page.evaluate(()=>document.fonts.ready)

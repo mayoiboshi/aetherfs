@@ -214,8 +214,10 @@ function renderHistoryTab() {
   let listHtml = '<div class="card card-pad tl-list">' +
     '<div class="card-head"><h2 class="card-title">' + icon("clock", 15) + " " + esc(t("timelineTitle")) + ' <span class="count-pill">' + snaps.length + "</span></h2>" +
       '<div class="tl-header-actions"><span class="muted" style="font-size:12px">' + esc(L("查看任意存档的变化", "Inspect changes")) + '</span><button type="button" class="link-btn" data-action="open-history-diff-picker">' + esc(L("选择存档对比", "Compare Checkpoints")) + "</button></div></div>" +
-    '<p class="muted" style="margin:0 0 10px;font-size:12px;line-height:1.6">' + esc(L("目录与代码存档点（共 " + snaps.length + " 个）：保存整个工作区的目录与代码状态；下方「文档发布历史」仅记录已交付文档的发布版本。", "Directory & code checkpoints (" + snaps.length + "): capture the whole workspace files and Git state. Document versions below only track published deliverable documents.")) + "</p>" +
-    '<p class="muted" style="margin:0 0 10px;font-size:12px">' + esc(L("存档点适合随时回看；需要不可修改的交付锁定版本请点击右上角「保存定稿」。", "Checkpoints are for revisiting anytime; click Save Snapshot (top right) for an immutable delivery version.")) + "</p>" +
+    '<p class="muted" data-checkpoint-scope style="margin:0 0 10px;font-size:12px;line-height:1.6">' +
+      esc(t("checkpointModalSub")) + " " +
+      esc(L("需要锁定交付版本时，点「"+t("freezeDeliveryBtn")+"」。",
+        "To lock a version for delivery, choose “"+t("freezeDeliveryBtn")+"”.")) + "</p>" +
     (state.lastMaterialized
       ? '<div class="alert alert-green" style="font-size:12px;padding:8px 10px"><div class="alert-body"><div>' + esc(L("已在 Finder 打开只读副本", "Read-only copy opened in Finder")) + '</div><div style="margin-top:6px"><button class="btn btn-sm" data-open-action="finder" data-path="' + esc(state.lastMaterialized.path) + '">' + icon("folder", 12) + "<span>" + esc(L("再次在 Finder 打开", "Open in Finder Again")) + "</span></button></div></div></div>"
       : "");
