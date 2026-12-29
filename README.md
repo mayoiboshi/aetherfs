@@ -169,6 +169,11 @@ Project 用于沉淀长期规范、仓库清单与常用默认工作区；单个
 - 工作台通过 `GET /api/workspaces/{id}/delete-preflight` 或 `GET /api/projects/{id}/delete-preflight` 预检。`DELETE /api/workspaces/{id}` 和 `DELETE /api/projects/{id}` 支持查询参数 `confirm`、`force`，后者还支持 `delete_workspaces`。批次查询为 `GET /api/project-deletions`。
 - `afs rollback --ws <ID> --to <SNAP_ID> --dry-run --json` 列出将替换的文件、Git 引用、索引、忽略项及不受保护的临时目录。执行时可用 `--confirm <confirmation>` 锁定已预览的内容。存在差异时先验证回滚前的存档，必要时自动创建。`safety_snapshot_id` 可用于恢复原草稿，`previous_head_snapshot_id` 仍表示原来的存档指针。用 `afs rollback --ws <ID> --history --json` 或历史页查看记录。回滚保护点保存在同一工作区，整库丢失或删除本区后无法靠它恢复。
 - `afs project add-repo <PROJECT_ID> --rel <REL> --origin <PATH> [--ref <REV>]`：向项目显式登记一个仓库基线（`rel_path` 必须是安全的相对路径，`--ref` 默认 `HEAD`）。
+- 在侧栏点项目旁的设置按钮，或打开「设置 → 管理项目模板」。点仓库旁的「编辑」可重命名工作区目录、调整默认基线，点「核对版本」可查看对应提交。点移除图标并确认可解除登记。编辑和移除只影响后续从模板新建的工作区，源仓库、已有工作区、存档和定稿保持原样。
+- `afs project update-repo <PROJECT_ID> --rel repos/app --new-rel repos/client --ref main --dry-run --json` 可预览变更。去掉 `--dry-run` 后一并保存，也可只传 `--new-rel` 或 `--ref`。根仓库用 `.` 表示。`afs project rename-repo <PROJECT_ID> --rel repos/app --to repos/client` 可仅改目录。重复登记不会覆盖其他配置。
+- `afs project remove-repo <PROJECT_ID> --rel repos/client [--dry-run]` 仅移除模板登记。源目录已迁移或离线时仍可重命名和解除登记。操作后用 `afs project show <PROJECT_ID>` 核对。
+- 本地仓库可指定分支、标签、提交或 `HEAD`。按提交创建时，分支和 `HEAD` 会在新建时重新解析，固定版本建议填完整提交号。Git 链接的模板编辑使用已获取的本地镜像，明确指定的非 `HEAD` 版本会固定为提交。显式使用 `--include-local` 时依然继承本地工作树。
+- `PATCH /api/projects/{id}/repos` 接收 `rel_path`，以及 `new_rel_path`、`default_ref` 中至少一项。`DELETE /api/projects/{id}/repos` 接收 `rel_path`。两者使用 JSON 请求体，可传 `dry_run: true` 预览，也可传 `expected` 携带上次读取的完整仓库记录。记录已变化或目录冲突时返回 HTTP 409。结果包含 `before`、`after`、`changed`、`dry_run` 和 `resolved_commit`，移除后 `after` 为空。
 - `afs repo add --ws <ID> --rel <REL> --origin <PATH> [--ref <REV>] [--include-local]`：将后加入的仓库显式绑定到已有工作区 `work/<REL>`（不覆盖已有非空路径），默认干净提交基线，同时按该子仓 lockfile 自动挂载匹配的 `env_base`。
 - `afs project add-repo <PROJECT_ID> --url <URL> [--rel <REL>] [--ref <REV>]` 与 `afs repo add --ws <ID> --url <URL> [--rel <REL>] [--ref <REV>]`：通过 Git URL 绑定仓库（也支持直接把 URL 传给 `--origin` 或省略 `--rel` 自动推导为 `repos/<repo-name>`）；内部复用缓存镜像与干净 `git_base`，`--url` 模式不支持 `--include-local`。
 - Web UI 的「创建工作区」（弹窗与空白引导内联表单）和「绑定仓库」（项目与工作区共用）均提供 **`本地目录`｜`Git 链接克隆`** 分段切换，支持粘贴单行/多行 Git 链接、自动推导名称与 `repos/<name>` 路径、实时生成 `afs spawn --git-url ...` 命令预览；在本地目录输入框直接粘贴 Git URL 也会智能识别为远程克隆。对应 API 字段：`POST /api/workspaces/spawn` 支持 `source_url`（字符串，换行分隔多个）/ `source_urls`（数组），`POST /api/projects/{id}/repos` 与 `POST /api/workspaces/{id}/repos` 支持 `origin_url`（`rel_path` 可选）。
@@ -466,6 +471,7 @@ cargo check --workspace
 cargo test --workspace --release --locked --no-fail-fast
 node tools/verify-rc.mjs target/release/afs
 node tools/verify-ui.cjs target/release/afs
+node tools/verify-ui.cjs target/release/afs --template-repos
 python3 tools/verify-scale.py target/release/afs
 ```
 

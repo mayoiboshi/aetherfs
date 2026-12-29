@@ -242,7 +242,10 @@ fn acquire_remote_lock(lock_path: &Path, timeout: Duration) -> Result<RemoteLock
     }
 }
 
-fn resolve_remote_commit(mirror: &Path, rev: Option<&str>) -> Result<String, WorkspaceError> {
+pub(crate) fn resolve_remote_commit(
+    mirror: &Path,
+    rev: Option<&str>,
+) -> Result<String, WorkspaceError> {
     if let Some(r) = rev.map(str::trim).filter(|s| !s.is_empty()) {
         if r.starts_with('-') {
             return Err(WorkspaceError::UsageError(format!(
@@ -252,7 +255,12 @@ fn resolve_remote_commit(mirror: &Path, rev: Option<&str>) -> Result<String, Wor
         let origin_ref = format!("origin/{r}");
         if crate::git_util::git_success(
             mirror,
-            &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/origin/{r}")],
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/remotes/origin/{r}"),
+            ],
         ) && let Ok(oid) = resolve_commit(mirror, Some(&origin_ref))
         {
             return Ok(oid);
@@ -274,6 +282,10 @@ fn sync_mirror_head(mirror: &Path, target_oid: &str) {
     let _ = run_git(mirror, &["clean", "-fd"]);
 }
 
+pub(crate) fn remote_key(url: &str) -> String {
+    blake3::hash(url.as_bytes()).to_hex().to_string()[..24].to_string()
+}
+
 /// Ensures a cached standalone mirror of `url` exists under `bases/git-remotes/`
 /// and returns `(canonical_mirror_path, resolved_commit_oid)`.
 pub fn ensure_remote_mirror(
@@ -282,10 +294,7 @@ pub fn ensure_remote_mirror(
     rev: Option<&str>,
 ) -> Result<(PathBuf, String), WorkspaceError> {
     let canonical_url = validate_git_url(url)?;
-    let remote_key = blake3::hash(canonical_url.as_bytes())
-        .to_hex()
-        .to_string()[..24]
-        .to_string();
+    let remote_key = remote_key(&canonical_url);
 
     let remotes_root = home.bases_dir().join("git-remotes");
     let locks_dir = remotes_root.join(".locks");

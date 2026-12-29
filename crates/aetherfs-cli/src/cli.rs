@@ -234,6 +234,31 @@ pub enum ProjectCommand {
     Show(ProjectShowArgs),
     /// Register a Git repository baseline in a project.
     AddRepo(ProjectAddRepoArgs),
+    /// Rename a template directory and/or change the default Git ref for future workspaces.
+    #[command(visible_alias = "rename-repo")]
+    UpdateRepo {
+        #[arg(value_name = "PROJECT_ID")]
+        project_id: String,
+        /// Current directory in the project template (use . for the repository at the root).
+        #[arg(long, value_name = "REL")]
+        rel: String,
+        #[arg(long, visible_alias = "to", value_name = "REL", required_unless_present = "rev")]
+        new_rel: Option<String>,
+        /// Branch, tag, commit, or HEAD. Omit to keep the current baseline.
+        #[arg(long = "ref", value_name = "REV")]
+        rev: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Unregister a template only. Preserve the source and all existing workspaces.
+    RemoveRepo {
+        #[arg(value_name = "PROJECT_ID")]
+        project_id: String,
+        #[arg(long, value_name = "REL")]
+        rel: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Move a workspace to another project without copying or rebinding its files.
     MoveWorkspace {
         #[arg(long, value_name = "WORKSPACE_ID")]

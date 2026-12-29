@@ -103,6 +103,64 @@ fn path_basename(path: &Path) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
+/// The document scaffold can itself contain discovered repositories. Copy
+/// those exclusively through project_repos, even after a rename or removal.
+fn copy_project_material(
+    src: &Path,
+    dest: &Path,
+    depth: usize,
+    merge_parents: bool,
+) -> Result<(), WorkspaceError> {
+    let dir = src.symlink_metadata()?.is_dir();
+    if dir && src.join(".git").symlink_metadata().is_ok() {
+        return Ok(());
+    }
+    let existing = dest.symlink_metadata().ok();
+    if let Some(meta) = &existing
+        && (!merge_parents
+            || !dir
+            || !meta.is_dir()
+            || dest.join(".git").symlink_metadata().is_ok())
+    {
+        return Ok(());
+    }
+    // Match project discovery (three levels from the project root). Preserve
+    // the APFS whole-tree fast path outside the few mixed directories.
+    let mixed = dir
+        && depth < 3
+        && walkdir::WalkDir::new(src)
+            .follow_root_links(false)
+            .min_depth(1)
+            .max_depth(3 - depth)
+            .into_iter()
+            .any(|entry| {
+                entry.is_ok_and(|e| {
+                    e.file_type().is_dir() && e.path().join(".git").symlink_metadata().is_ok()
+                })
+            });
+    if existing.is_none() && !mixed {
+        if depth > 1 && src.is_symlink() {
+            std::os::unix::fs::symlink(fs::read_link(src)?, dest)?;
+        } else {
+            clone_path(src, dest)?;
+        }
+        return Ok(());
+    }
+    if existing.is_none() {
+        fs::create_dir(dest)?;
+    }
+    for item in fs::read_dir(src)? {
+        let item = item?;
+        copy_project_material(
+            &item.path(),
+            &dest.join(item.file_name()),
+            depth + 1,
+            merge_parents,
+        )?;
+    }
+    Ok(())
+}
+
 impl WorkspaceManager {
     /// Creates a new independent workspace from empty, git, directory, or snapshot source.
     pub fn spawn(&self, req: SpawnRequest) -> Result<SpawnResult, WorkspaceError> {
@@ -148,7 +206,10 @@ impl WorkspaceManager {
                         let proj = self.store.db().get_project(pid)?.ok_or_else(|| {
                             WorkspaceError::NotFound(format!("project `{pid}` not found"))
                         })?;
-                        let project_repos = self.store.db().list_project_repos(pid)?;
+                        let mut project_repos = self.store.db().list_project_repos(pid)?;
+                        // Populate the root before any subdirectory, even for
+                        // a renamed path that sorts before ".".
+                        project_repos.sort_by_key(|r| r.rel_path != ".");
                         project_id = Some(pid.to_string());
                         if project_repos.iter().any(|r| r.rel_path == ".") {
                             mode = "git".to_string();
@@ -239,8 +300,8 @@ impl WorkspaceManager {
                                 for doc in ["AGENTS.md", "STATUS.md", "docs", "inputs"] {
                                     let src_doc = root.join(doc);
                                     let dst_doc = paths.work.join(doc);
-                                    if src_doc.exists() && !dst_doc.exists() {
-                                        clone_path(&src_doc, &dst_doc)?;
+                                    if src_doc.exists() {
+                                        copy_project_material(&src_doc, &dst_doc, 1, mode != "git")?;
                                     }
                                 }
                             }

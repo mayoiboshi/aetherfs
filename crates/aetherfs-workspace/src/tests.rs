@@ -19,6 +19,7 @@ mod delivery_lifecycle;
 mod delete_safety;
 mod project_recovery;
 mod project_move;
+mod project_repo;
 mod remote_url;
 mod stage1;
 mod stage2;

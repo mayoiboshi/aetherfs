@@ -631,6 +631,7 @@ async function fetchProjectConfig(m) {
     const d = await apiFetch("/api/projects/" + encodeURIComponent(m.projectId));
     if (state.modal !== m) return;
     m.detail = d || null;
+    if (m.detail) cacheProjectTemplate(m.detail);
     m.projectName = (d && d.project && d.project.name) || m.projectName;
   } catch (err) {
     if (state.modal !== m) return;
@@ -646,7 +647,7 @@ async function fetchProjectConfig(m) {
 function projectConfigBuildPayload(m) {
   const urlMode = m.sourceMode === "giturl" || isSingleGitUrlText(m.origin_path);
   const urlVal = (urlMode && (m.origin_url || "").trim()) || (isSingleGitUrlText(m.origin_path) ? m.origin_path.trim() : "");
-  const relVal = (m.rel_path || "").trim() || (urlVal ? "" : "");
+  const relVal = (m.rel_path || "").trim();
   const p = { rel_path: relVal || null };
   if (urlVal) p.origin_url = urlVal;
   else p.origin_path = (m.origin_path || "").trim();
@@ -678,15 +679,17 @@ async function submitProjectConfigRepo() {
   try {
     const projPayload = projectConfigBuildPayload(m);
     projPayload.default_ref = (m.rev || "").trim() || null;
-    await apiPost("/api/projects/" + encodeURIComponent(m.projectId) + "/repos", projPayload);
+    m.detail = await apiPost("/api/projects/" + encodeURIComponent(m.projectId) + "/repos", projPayload);
+    cacheProjectTemplate(m.detail);
     const defaultWsId = m.detail && m.detail.project && m.detail.project.default_ws_id;
+    let cloneError;
     if (m.alsoAddToDefaultWs && defaultWsId) {
       const wsPayload = Object.assign({}, projPayload, { rev: (m.rev || "").trim() || null, include_local: false });
-      await apiPost("/api/workspaces/" + encodeURIComponent(defaultWsId) + "/repos", wsPayload).catch(() => null);
+      try {
+        await apiPost("/api/workspaces/" + encodeURIComponent(defaultWsId) + "/repos", wsPayload);
+      } catch (err) { cloneError = err; }
     }
-    m.detail = await apiFetch("/api/projects/" + encodeURIComponent(m.projectId));
-    state.status = await apiFetch("/api/activity").catch(() => state.status);
-    if (state.selectedWsId === defaultWsId) {
+    if (m.alsoAddToDefaultWs && defaultWsId && state.selectedWsId === defaultWsId) {
       await refreshWorkspaceData().catch(() => {});
       resetCodeViewState(true);
     }
@@ -696,7 +699,10 @@ async function submitProjectConfigRepo() {
     m.rev = "";
     m._relEdited = false;
     m.fieldErrors = {};
-    toast(L("已加入项目仓库模板", "Added to project repository template"), "success");
+    m.showAdd = false;
+    if (cloneError) {
+      toast(L("模板已保存，但未能确认默认工作区已添加仓库。","Template saved. Could not confirm the repository was added to the default workspace.") + " " + localizeError(cloneError), "error");
+    } else toast(L("已加入项目仓库模板", "Added to project repository template"), "success");
   } catch (err) {
     m.error = err;
   } finally {
@@ -1663,6 +1669,10 @@ function renderModalInner(root, m) {
   }
 
   if (m.kind === "projectConfig") {
+    if (m.repoEdit) {
+      root.innerHTML = renderTemplateEditor(m);
+      return;
+    }
     if (m.library && m.detail) {
       root.innerHTML = modalShell(L("项目素材库", "Project Library"), m.projectName, renderLibrary(assetView(true)),
         '<button class="btn" data-lib="back">' + esc(L("返回项目设置","Back to Settings")) + '</button>', true);
@@ -1679,20 +1689,22 @@ function renderModalInner(root, m) {
         (m.detail.assets || []).length + ' ' + icon("chevron",12) + '</span></button>';
       const repos = (m.detail && m.detail.repos) || [];
       const defaultWsId = m.detail && m.detail.project && m.detail.project.default_ws_id;
-      body += '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">' +
-        '<h3 class="card-title" style="font-size:13.5px">' + esc(L("已登记的模板仓库", "Registered Template Repos")) + ' <span class="count-pill">' + repos.length + "</span></h3>" +
-      "</div>";
+      const showAdd = m.showAdd || !repos.length;
+      body += '<div class="template-heading"><h3>' + esc(L("模板仓库", "Repositories")) +
+        ' <span class="count-pill">' + repos.length + '</span></h3>' +
+        (repos.length ? '<button type="button" class="btn btn-sm" data-template-action="add" aria-expanded="' +
+          !!m.showAdd + '" ' + (m.busy || m.picking ? "disabled" : "") + '>' +
+          (m.showAdd ? esc(L("收起表单","Hide Form")) : icon("plus",14) + esc(L("添加仓库","Add Repository"))) +
+          '</button>' : "") + '</div>';
       if (m.error && !m.loading && !m.detail) {
         body += renderInlineError(m.error, L("加载项目模板失败", "Failed to load project template"), "retry-project-config");
       } else if (!repos.length) {
-        body += '<div class="empty-note" style="padding:18px 12px;border:1px dashed var(--border);border-radius:8px;margin-bottom:14px">' + esc(L("该项目尚未登记模板仓库。添加后，每次新建任务工作区都会自动包含它们。", "No template repositories registered yet. Once added, every new task workspace will include them automatically.")) + "</div>";
+        body += '<p class="muted template-note">' + esc(L("尚未添加仓库。新建工作区时将仅载入项目资料。", "No repositories yet. New workspaces will only include project files.")) + "</p>";
       } else {
-        body += '<div class="table-wrap table-flat"' + tableScrollAttrs() + ' style="margin-bottom:16px;border-bottom:1px solid var(--border)"><table class="data-table"><thead><tr><th>' + esc(L("工作区位置", "Folder Path")) + "</th><th>" + esc(L("来源", "Source")) + "</th><th>" + esc(L("默认分支 / 版本", "Default Ref")) + "</th></tr></thead><tbody>" +
-          repos.map(r => "<tr><td class=\"mono\" style=\"font-weight:600\">" + esc(r.rel_path) + '</td><td title="' + esc(r.origin_path || r.origin_url || "") + '">' + esc(formatRepoSourceDisplay(r.origin_path, r.origin_url)) + '</td><td class="mono muted">' + esc(r.default_ref || "HEAD") + "</td></tr>").join("") +
-          "</tbody></table></div>";
+        body += renderTemplateRepos(repos, m.busy || m.loading);
       }
 
-      body += '<div style="padding-top:12px;border-top:1px solid var(--border)">' +
+      if (showAdd && m.detail) body += '<fieldset class="template-add" ' + (m.busy ? "disabled" : "") + '>' +
         '<h3 class="card-title" style="font-size:13.5px;margin-bottom:10px">' + esc(L("添加仓库到项目模板", "Add Repository to Project Template")) + "</h3>" +
         (m.error && m.detail ? renderInlineError(m.error, L("添加仓库未完成", "Could not add repository"), null) : "") +
         '<div class="field" style="margin-bottom:12px"><span class="muted" style="font-size:12px;font-weight:500;display:block;margin-bottom:5px">' + esc(L("来源方式", "Source Type")) + '</span>' +
@@ -1709,19 +1721,19 @@ function renderModalInner(root, m) {
             modalFieldErrorHtml(fe, "origin_path", "mpc_origin") + "</div>") +
         '<div class="form-grid" style="grid-template-columns:1.4fr 1fr;margin-bottom:10px">' +
           '<div class="field' + (fe.rel_path ? " has-error" : "") + '"><label for="mpc_rel">' + esc(t("fieldRelPath")) + '</label>' +
-            '<input class="input" id="mpc_rel" placeholder="' + esc(isGit ? t("gitUrlAutoRelHint") : t("fieldRelPathPh")) + '" value="' + esc(m.rel_path || "") + '"' + modalFieldErrAttrs(fe, "rel_path", "mpc_rel") + ">" + modalFieldErrorHtml(fe, "rel_path", "mpc_rel") + "</div>" +
-          '<div class="field"><label for="mpc_rev">' + esc(t("fieldRev")) + '</label>' +
+            '<input class="input" id="mpc_rel" placeholder="' + esc(isGit ? t("gitUrlAutoRelHint") : "repos/app") + '" value="' + esc(m.rel_path || "") + '"' + modalFieldErrAttrs(fe, "rel_path", "mpc_rel") + ">" + modalFieldErrorHtml(fe, "rel_path", "mpc_rel") + "</div>" +
+          '<div class="field"><label for="mpc_rev">' + esc(L("默认基线（可选）","Default Git ref (optional)")) + '</label>' +
             '<input class="input mono" id="mpc_rev" placeholder="HEAD" value="' + esc(m.rev || "") + '"></div>' +
         "</div>" +
         (defaultWsId ? '<label class="check-row" for="mpc_syncDefaultWs" style="margin-bottom:12px"><input type="checkbox" id="mpc_syncDefaultWs" ' + (m.alsoAddToDefaultWs ? "checked" : "") + "><span>" + esc(L("同时克隆到项目默认工作区（立刻可用）", "Also clone into the project's default workspace (ready immediately)")) + "</span></label>" : "") +
         '<div><button type="button" class="btn btn-primary" data-action="submit-project-config-repo" ' + (m.busy ? "disabled" : "") + ">" + icon("plus", 14) + "<span>" + esc(m.busy ? t("creatingBtn") : L("加入项目模板", "Add to Project Template")) + "</span></button></div>" +
-      "</div>";
+      "</fieldset>";
     }
-    const foot = '<span class="muted" style="font-size:12px">' + esc(L("模板修改立即生效，不影响已存在的工作区", "Template changes apply to future workspaces immediately")) + '</span>' +
+    const foot = '<span class="muted" style="font-size:12px">' + esc(L("编辑与移除仅影响新建工作区", "Edits and removals only affect new workspaces")) + '</span>' +
       '<div style="display:flex;gap:8px">' +
         '<button type="button" class="btn" data-action="close-modal">' + esc(m.detail ? t("done") : t("cancel")) + "</button>" +
       "</div>";
-    root.innerHTML = modalShell(L("项目仓库模板 · ", "Project Repo Template · ") + (m.projectName || ""), L("这里登记的仓库属于项目模板；以后每次点项目旁的「+」新建工作区，都会自动带齐以下全部仓库。", "Repositories registered here belong to the project template; clicking + on the project creates workspaces with all of them included."), body, foot, true);
+    root.innerHTML = modalShell(L("项目仓库模板 · ", "Project Template · ") + (m.projectName || ""), L("从项目新建工作区时，按这里的目录和基线载入仓库。", "New workspaces use the folders and Git refs set here."), body, foot);
     return;
   }
 

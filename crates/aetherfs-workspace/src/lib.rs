@@ -25,6 +25,7 @@ mod manager;
 mod migrate;
 mod project;
 mod project_move;
+mod project_repo;
 mod publish;
 pub mod remote;
 mod sandbox;
@@ -58,6 +59,7 @@ pub use links::{
 };
 pub use manager::WorkspaceManager;
 pub use project_move::WorkspaceMove;
+pub use project_repo::{ProjectRepoAction, ProjectRepoChange};
 pub use migrate::LegacyMigrationReport;
 pub use project::{
     AddProjectRepoRequest, AddWorkspaceRepoRequest, CreateProjectRequest, ProjectDetail,

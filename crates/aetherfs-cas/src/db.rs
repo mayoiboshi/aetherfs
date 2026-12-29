@@ -2512,6 +2512,22 @@ impl MetaDb {
         )? > 0)
     }
 
+    /// Change the template key and ref in one statement. Existing workspaces
+    /// retain their own bindings, and no conflicting template can be replaced.
+    pub fn edit_project_repo(
+        &self,
+        project_id: &str,
+        rel_path: &str,
+        new_rel_path: &str,
+        default_ref: &str,
+    ) -> Result<bool, CasError> {
+        Ok(self.conn.execute(
+            "UPDATE project_repos SET rel_path = ?3, default_ref = ?4
+             WHERE project_id = ?1 AND rel_path = ?2",
+            params![project_id, rel_path, new_rel_path, default_ref],
+        )? == 1)
+    }
+
     pub fn delete_project_repo(&self, project_id: &str, rel_path: &str) -> Result<bool, CasError> {
         Ok(self.conn.execute(
             "DELETE FROM project_repos WHERE project_id = ?1 AND rel_path = ?2",

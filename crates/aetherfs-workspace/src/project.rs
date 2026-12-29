@@ -56,6 +56,11 @@ pub struct AddWorkspaceRepoRequest {
 /// Normalizes a user-supplied repo relative path (`no` absolute root, no `..`).
 pub(crate) fn normalize_repo_rel_path(rel: &str, allow_dot: bool) -> Result<String, WorkspaceError> {
     let trimmed = rel.trim().replace('\\', "/");
+    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.chars().any(char::is_control) {
+        return Err(WorkspaceError::UsageError(
+            "expected a non-empty relative repository path".into(),
+        ));
+    }
     let trimmed = trimmed.trim_start_matches("./").trim_end_matches('/');
     let trimmed = if trimmed.is_empty() { "." } else { trimmed };
     if trimmed == "." {
@@ -76,7 +81,7 @@ pub(crate) fn normalize_repo_rel_path(rel: &str, allow_dot: bool) -> Result<Stri
         match comp {
             Component::Normal(seg) => {
                 let s = seg.to_string_lossy();
-                if s.eq_ignore_ascii_case(".git") || s == ".aetherfs" {
+                if s.eq_ignore_ascii_case(".git") || s.eq_ignore_ascii_case(".aetherfs") {
                     return Err(WorkspaceError::UsageError(format!(
                         "rel_path `{rel}` contains reserved component `{s}`"
                     )));
@@ -90,7 +95,7 @@ pub(crate) fn normalize_repo_rel_path(rel: &str, allow_dot: bool) -> Result<Stri
             }
         }
     }
-    Ok(trimmed.to_string())
+    Ok(p.components().collect::<PathBuf>().to_string_lossy().into_owned())
 }
 
 pub(crate) fn validate_repo_origin(
@@ -119,7 +124,7 @@ pub(crate) fn git_dir_of(repo_root: &Path) -> Option<String> {
 pub(crate) fn resolve_commit(repo_root: &Path, rev: Option<&str>) -> Result<String, WorkspaceError> {
     let rev_arg = rev.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("HEAD");
     let spec = format!("{rev_arg}^{{commit}}");
-    Ok(run_git(repo_root, &["rev-parse", &spec])?
+    Ok(run_git(repo_root, &["rev-parse", "--verify", "--end-of-options", &spec])?
         .trim()
         .to_string())
 }
@@ -372,14 +377,33 @@ impl WorkspaceManager {
 
         let (rel_path, origin, default_ref) = if let Some(url) = raw_url {
             let mirror_rev = req_default_ref.as_deref();
-            let (mirror_path, commit_oid) =
-                ensure_remote_mirror(self.home(), &url, mirror_rev)?;
             let rel_raw = if req.rel_path.trim().is_empty() {
                 format!("repos/{}", repo_name_from_git_url(&url))
             } else {
                 req.rel_path.clone()
             };
             let rel = normalize_repo_rel_path(&rel_raw, false)?;
+            // A mirror refresh can move its checkout. Never do that for a
+            // rejected registration or a retry of the same template.
+            if let Some(prior) = detail.repos.iter().find(|r| r.rel_path == rel) {
+                let mirror = self
+                    .home()
+                    .bases_dir()
+                    .join("git-remotes")
+                    .join(crate::remote::remote_key(&url))
+                    .join("repo");
+                let rev = mirror_rev.unwrap_or("HEAD");
+                if Path::new(&prior.origin_path) == mirror
+                    && (prior.default_ref == rev
+                        || self.template_baseline(prior, rev)
+                            .is_ok_and(|(label, _)| label == prior.default_ref))
+                {
+                    return Ok(prior.clone());
+                }
+            }
+            crate::project_repo::check_destination(&detail.repos, None, &rel)?;
+            let (mirror_path, commit_oid) =
+                ensure_remote_mirror(self.home(), &url, mirror_rev)?;
             let stored_ref = match mirror_rev {
                 None | Some("HEAD") => "HEAD".to_string(),
                 Some(_) => commit_oid,
@@ -394,7 +418,8 @@ impl WorkspaceManager {
             let rel = normalize_repo_rel_path(&req.rel_path, true)?;
             let origin = validate_repo_origin(&req.origin_path, self.home().root())?;
             let default_ref = req_default_ref.unwrap_or_else(|| "HEAD".to_string());
-            resolve_commit(&origin, Some(&default_ref))?;
+            resolve_commit(&origin, Some(&default_ref))
+                .map_err(|_| WorkspaceError::InvalidTemplateRef)?;
             (rel, origin, default_ref)
         };
 
@@ -405,8 +430,7 @@ impl WorkspaceManager {
             default_ref,
             created_at: now_rfc3339(),
         };
-        self.store.db().insert_project_repo(&record)?;
-        Ok(record)
+        self.register_project_repo(record)
     }
 
     pub fn workspace_add_repo(

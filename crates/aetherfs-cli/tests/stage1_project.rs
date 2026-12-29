@@ -69,6 +69,92 @@ fn init_repo(path: &Path) -> String {
 }
 
 #[test]
+fn template_repo_cli_previews_renames_changes_ref_and_removes_only_the_registration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let origin = tmp.path().join("origin");
+    let first = init_repo(&origin);
+    git(&origin, &["tag", "v1"]);
+    fs::write(origin.join("README.md"), "v2").unwrap();
+    git(&origin, &["commit", "-qam", "v2"]);
+    let project = afs_json(&home, &["project", "create", "Template", "--no-default-ws"]);
+    let pid = project["project"]["project_id"].as_str().unwrap();
+    let add = afs_json(
+        &home,
+        &[
+            "project",
+            "add-repo",
+            pid,
+            "--rel",
+            "repos/web",
+            "--origin",
+            origin.to_str().unwrap(),
+        ],
+    );
+    let show = || afs_json(&home, &["project", "show", pid])["repos"].clone();
+    let change = [
+        "project",
+        "update-repo",
+        pid,
+        "--rel",
+        "repos/web",
+        "--new-rel",
+        "repos/site",
+        "--ref",
+        "v1",
+    ];
+    let mut dry = change.to_vec();
+    dry.push("--dry-run");
+    let plan = afs_json(&home, &dry);
+    assert_eq!(plan["resolved_commit"], first);
+    assert_eq!(plan["before"], add);
+    assert_eq!(show()[0], add);
+    let edited = afs_json(&home, &change);
+    assert_eq!(edited["after"], plan["after"]);
+    assert_eq!(show()[0]["default_ref"], "v1");
+    let moved = afs_json(
+        &home,
+        &[
+            "project",
+            "rename-repo",
+            pid,
+            "--rel",
+            "repos/site",
+            "--to",
+            "repos/ui",
+        ],
+    );
+    assert_eq!(moved["after"]["default_ref"], "v1");
+    let updated = afs_json(
+        &home,
+        &[
+            "project",
+            "update-repo",
+            pid,
+            "--rel",
+            "repos/ui",
+            "--ref",
+            "HEAD",
+        ],
+    );
+    assert_eq!(updated["after"]["default_ref"], "HEAD");
+    assert!(
+        !afs(&home, &["project", "update-repo", pid, "--rel", "repos/ui"])
+            .status
+            .success()
+    );
+    let remove = ["project", "remove-repo", pid, "--rel", "repos/ui"];
+    let mut preview = remove.to_vec();
+    preview.push("--dry-run");
+    assert!(afs_json(&home, &preview)["after"].is_null());
+    assert_eq!(show()[0], updated["after"]);
+    assert_eq!(afs_json(&home, &remove)["before"], updated["after"]);
+    assert!(show().as_array().unwrap().is_empty());
+    assert!(!afs(&home, &remove).status.success());
+    assert_eq!(fs::read_to_string(origin.join("README.md")).unwrap(), "v2");
+}
+
+#[test]
 fn cli_project_spawn_repo_workflow() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");

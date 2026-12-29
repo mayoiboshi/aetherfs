@@ -317,6 +317,94 @@ async fn bearer_post(addr: SocketAddr, path: &str, token: &str, body: &Value) ->
 }
 
 #[tokio::test]
+async fn template_repo_http_supports_atomic_edit_and_conditional_removal() {
+    let (_guard, fx) = setup_fixture().await;
+    let srv = start_server(fx.home.clone(), None).await;
+    let p = bearer_post(
+        srv.addr,
+        "/api/projects",
+        &srv.token,
+        &json!({"name":"Templates", "create_default_workspace":false}),
+    )
+    .await
+    .json();
+    let id = p["project"]["project_id"].as_str().unwrap();
+    let url = format!("/api/projects/{id}/repos");
+    let origin = fx.home.root().parent().unwrap().join("template");
+    let commit = init_git_repo(&origin);
+    let add = bearer_post(
+        srv.addr,
+        &url,
+        &srv.token,
+        &json!({"rel_path":"repos/app", "origin_path":origin}),
+    )
+    .await;
+    assert_eq!(add.status, 200);
+    let old = add.json()["repos"][0].clone();
+    let send = |method: &'static str, body: Value| {
+        let url = url.clone();
+        let auth = format!("Bearer {}", srv.token);
+        let addr = srv.addr;
+        async move {
+            raw_http(
+                addr,
+                method,
+                &url,
+                &[
+                    ("Authorization", &auth),
+                    ("Content-Type", "application/json"),
+                ],
+                Some(&serde_json::to_vec(&body).unwrap()),
+            )
+            .await
+        }
+    };
+    let mut body = json!({"rel_path":"repos/app","new_rel_path":"repos/new app",
+        "default_ref":"main","expected":old,"dry_run":true});
+    let check = send("PATCH", body.clone()).await;
+    assert_eq!(check.status, 200, "{}", check.text());
+    assert_eq!(check.json()["resolved_commit"], commit);
+    assert_eq!(
+        send(
+            "PATCH",
+            json!({"rel_path":"repos/app","new_rel_path":"repos/bad",
+        "default_ref":"unknown"})
+        )
+        .await
+        .status,
+        400
+    );
+    assert_eq!(send("DELETE", body.clone()).await.status, 400);
+    body["dry_run"] = json!(false);
+    let saved = send("PATCH", body).await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+    let current = saved.json()["after"].clone();
+    assert_eq!(current["rel_path"], "repos/new app");
+    assert_eq!(current["default_ref"], "main");
+    let stale = send(
+        "DELETE",
+        json!({"rel_path":"repos/new app", "expected":old}),
+    )
+    .await;
+    assert_eq!(stale.status, 409);
+    assert_eq!(stale.json()["code"], "PROJECT_REPO_CHANGED");
+    let deleted = send(
+        "DELETE",
+        json!({"rel_path":"repos/new app","expected":current}),
+    )
+    .await;
+    assert_eq!(deleted.status, 200);
+    assert!(deleted.json()["after"].is_null());
+    assert_eq!(
+        send("DELETE", json!({"rel_path":"repos/new app"}))
+            .await
+            .status,
+        404
+    );
+    assert_eq!(git_out(&origin, &["rev-parse", "HEAD"]), commit);
+}
+
+#[tokio::test]
 async fn test_1_index_html_is_self_contained() {
     let (_guard, fx) = setup_fixture().await;
     let srv = start_server(fx.home.clone(), None).await;

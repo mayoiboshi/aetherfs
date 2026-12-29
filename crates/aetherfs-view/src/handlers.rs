@@ -6,7 +6,8 @@ use aetherfs_cas::AetherHome;
 use aetherfs_workspace::{
     AddProjectRepoRequest, AddWorkspaceRepoRequest, ApplyMode, ApplyRequest, CreateProjectRequest,
     DeliveryApplyDryRunRequest, DeliveryCreateRequest, DetectedGitRepo, EnvMountSpec, InheritedChange,
-    SpawnRequest, SpawnSource, TreeUsageSummary, WorkspaceDetail, WorkspaceError, WorkspaceManager,
+    ProjectRepoAction, ProjectRepoChange, SpawnRequest, SpawnSource, TreeUsageSummary,
+    WorkspaceDetail, WorkspaceError, WorkspaceManager,
     config_path, default_external_shortcuts_dir, external_shortcuts_dir, is_git_url, read_config,
     set_shortcuts_dir,
 };
@@ -284,6 +285,17 @@ pub struct ProjectRepoBody {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectRepoEditBody {
+    rel_path: String,
+    new_rel_path: Option<String>,
+    default_ref: Option<String>,
+    expected: Option<aetherfs_cas::ProjectRepoRecord>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct WorkspaceRepoBody {
     #[serde(default)]
     pub rel_path: Option<String>,
@@ -537,7 +549,7 @@ pub(crate) fn error_response(
 pub(crate) fn workspace_error_response(err: WorkspaceError) -> Response {
     let status = match &err {
         WorkspaceError::NotFound(_) => StatusCode::NOT_FOUND,
-        WorkspaceError::UsageError(_) => StatusCode::BAD_REQUEST,
+        WorkspaceError::UsageError(_) | WorkspaceError::InvalidTemplateRef => StatusCode::BAD_REQUEST,
         WorkspaceError::PolicyRefusal { code: "PATH_ESCAPE", .. } => StatusCode::FORBIDDEN,
         WorkspaceError::PolicyRefusal { code: "WORKSPACE_DEHYDRATED" | "WORKSPACE_BUSY", .. } => {
             StatusCode::CONFLICT
@@ -1108,6 +1120,48 @@ pub(crate) async fn project_add_repo(
     })
     .await
     .map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
+}
+
+pub(crate) async fn project_change_repo(
+    State(home): State<AetherHome>,
+    AxumPath(id): AxumPath<String>,
+    method: axum::http::Method,
+    Json(body): Json<ProjectRepoEditBody>,
+) -> Result<Json<ProjectRepoChange>, Response> {
+    let action = if method == axum::http::Method::DELETE {
+        if body.new_rel_path.is_some() || body.default_ref.is_some() {
+            return Err(workspace_error_response(WorkspaceError::UsageError(
+                "Template removal does not accept a new path or ref.".into(),
+            )));
+        }
+        ProjectRepoAction::Remove
+    } else {
+        ProjectRepoAction::Update {
+            new_rel_path: body.new_rel_path,
+            default_ref: body.default_ref,
+        }
+    };
+    tokio::task::spawn_blocking(move || {
+        let mgr = WorkspaceManager::open(home)
+            .map_err(|e| workspace_error_response(WorkspaceError::from(e)))?;
+        mgr.project_change_repo(
+            &id,
+            &body.rel_path,
+            action,
+            body.expected.as_ref(),
+            body.dry_run,
+        )
+        .map(Json)
+        .map_err(workspace_error_response)
+    })
+    .await
+    .map_err(|e| {
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "JOIN_ERROR",
+            e.to_string(),
+        )
+    })?
 }
 
 pub(crate) async fn workspace_add_repo(

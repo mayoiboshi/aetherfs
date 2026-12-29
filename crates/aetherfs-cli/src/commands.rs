@@ -13,7 +13,7 @@ use aetherfs_view::{UiConfig, bind_server};
 use aetherfs_workspace::{
     AddProjectRepoRequest, AddWorkspaceRepoRequest, ApplyMode, ApplyRequest, CreateProjectRequest,
     DeliveryApplyDryRunRequest, DeliveryCreateRequest, EnvMountSpec, PublishRequest, SpawnRequest,
-    SpawnSource, WorkspaceError, WorkspaceManager,
+    ProjectRepoAction, ProjectRepoChange, SpawnSource, WorkspaceError, WorkspaceManager,
 };
 use aetherfs_workspace::{
     config_path, default_external_shortcuts_dir, external_shortcuts_dir, read_config,
@@ -27,6 +27,29 @@ use crate::cli::{
     ProjectCommand, RepoCommand, QuickAgentArgs, RunArgs, UiArgs, ViewCommand,
 };
 use crate::output::CommandOutput;
+
+fn template_result(change: ProjectRepoChange) -> Result<CommandOutput, WorkspaceError> {
+    let old = &change.before;
+    let action = match (&change.after, change.dry_run, change.changed) {
+        (_, _, false) => "Unchanged",
+        (None, true, _) => "Would remove",
+        (None, false, _) => "Removed",
+        (Some(_), true, _) => "Would update",
+        (Some(_), false, _) => "Updated",
+    };
+    let mut text = format!(
+        "{action} template in {}: {} @ {}",
+        old.project_id, old.rel_path, old.default_ref,
+    );
+    if let Some(next) = &change.after {
+        text.push_str(&format!(" -> {} @ {}", next.rel_path, next.default_ref));
+    }
+    if let Some(commit) = &change.resolved_commit {
+        text.push_str(&format!(" ({commit})"));
+    }
+    text.push_str("\nSource and existing workspaces unchanged.\n");
+    Ok(CommandOutput::ok(serde_json::to_value(change)?, text))
+}
 
 fn removal_summary(check: &aetherfs_workspace::DeleteWorkspacePreflight) -> String {
     let mut text = format!(
@@ -279,6 +302,18 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                     rec.rel_path, rec.project_id, rec.origin_path, rec.default_ref
                 );
                 Ok(CommandOutput::ok(serde_json::to_value(&rec)?, human))
+            }
+            ProjectCommand::UpdateRepo { project_id, rel, new_rel, rev, dry_run } => {
+                template_result(mgr.project_change_repo(
+                    &project_id, &rel,
+                    ProjectRepoAction::Update { new_rel_path: new_rel, default_ref: rev },
+                    None, dry_run,
+                )?)
+            }
+            ProjectCommand::RemoveRepo { project_id, rel, dry_run } => {
+                template_result(mgr.project_change_repo(
+                    &project_id, &rel, ProjectRepoAction::Remove, None, dry_run,
+                )?)
             }
             ProjectCommand::MoveWorkspace { ws, to, from, dry_run } => {
                 let result = mgr.move_workspace(&ws, &to, from.as_deref(), dry_run)?;

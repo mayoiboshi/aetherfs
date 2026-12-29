@@ -20,6 +20,9 @@ pub enum WorkspaceError {
     #[error("usage error: {0}")]
     UsageError(String),
 
+    #[error("Choose HEAD, a branch, tag or commit available in the template source repository.")]
+    InvalidTemplateRef,
+
     #[error("git command failed: {0}")]
     GitFailed(String),
 
@@ -44,7 +47,7 @@ impl WorkspaceError {
     pub fn exit_code(&self) -> i32 {
         match self {
             WorkspaceError::PolicyRefusal { .. } => 3,
-            WorkspaceError::UsageError(_) => 2,
+            WorkspaceError::UsageError(_) | WorkspaceError::InvalidTemplateRef => 2,
             _ => 1,
         }
     }
@@ -55,6 +58,7 @@ impl WorkspaceError {
             WorkspaceError::PolicyRefusal { code, .. } => code,
             WorkspaceError::NotFound(_) => "NOT_FOUND",
             WorkspaceError::UsageError(_) => "USAGE_ERROR",
+            WorkspaceError::InvalidTemplateRef => "PROJECT_REPO_INVALID_REF",
             WorkspaceError::GitFailed(_) => "GIT_FAILED",
             WorkspaceError::Cas(_) => "CAS_ERROR",
             WorkspaceError::Apfs(_) => "APFS_ERROR",
@@ -68,7 +72,7 @@ impl WorkspaceError {
     pub fn category(&self) -> &'static str {
         match self {
             WorkspaceError::PolicyRefusal { .. } => "policy_refusal",
-            WorkspaceError::UsageError(_) => "usage",
+            WorkspaceError::UsageError(_) | WorkspaceError::InvalidTemplateRef => "usage",
             WorkspaceError::NotFound(_) => "not_found",
             WorkspaceError::GitFailed(_) => "git",
             WorkspaceError::Cas(_) => "cas",

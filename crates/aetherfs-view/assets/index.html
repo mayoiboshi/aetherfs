@@ -10,6 +10,7 @@
 /* include:desktop.css */
 /* include:library.css */
 /* include:delivery-status.css */
+/* include:project-repos.css */
 </style>
 </head>
 <body>
@@ -561,6 +562,10 @@ function localizeError(err) {
   const msg = data.message || err.message || "";
   const isZh = state.lang === "zh-CN";
   const operationErrors = {
+    PROJECT_REPO_CHANGED: L("这条模板登记已更改或移除。请重新加载后核对。","This entry changed or was removed. Reload the template before editing."),
+    PROJECT_REPO_CONFLICT: L("该目录与其他模板仓库重名或相互嵌套，请使用独立目录。","This folder matches or overlaps another template repository. Choose a separate folder."),
+    PROJECT_REPO_UNAVAILABLE: L("无法核对源仓库。请检查来源后再调整基线，仍可重命名或移除登记。","Cannot verify the source. Check it before changing the ref. You can still rename or remove the entry."),
+    PROJECT_REPO_INVALID_REF: L("找不到这个版本，请检查分支、标签或提交号。","Ref not found. Check the branch, tag or commit."),
     SOURCE_NOT_FOUND: L("找不到这个目录。请检查路径，或重新选择文件夹。","Folder not found. Check the path or select the folder again."),
     SOURCE_NOT_DIRECTORY: L("此处需要一个目录，请选择文件夹。","Choose a folder instead of a file."),
     SOURCE_UNREADABLE: L("无法读取这个目录，请检查访问权限。","Cannot read the folder. Check its permissions."),
@@ -1126,6 +1131,7 @@ async function submitDeleteInput() {
 
 /* include:settings.js */
 
+/* include:project-repos.js */
 /* include:dialogs.js */
 
 let deliveryDetailRequest = 0;
@@ -2055,10 +2061,10 @@ async function submitBindRepo() {
     const payload = useRemote
       ? { origin_url: urlVal, rel_path: m.rel_path.trim() || null }
       : { origin_path: m.origin_path.trim(), rel_path: m.rel_path.trim() };
+    let templateError;
     if (m.scope === "project") {
       payload.default_ref = m.rev.trim() || null;
-      await apiPost("/api/projects/" + encodeURIComponent(m.projectId) + "/repos", payload);
-      state.projectDetailCache = await apiFetch("/api/projects/" + encodeURIComponent(m.projectId));
+      cacheProjectTemplate(await apiPost("/api/projects/" + encodeURIComponent(m.projectId) + "/repos", payload));
     } else {
       payload.rev = m.rev.trim() || null;
       payload.include_local = useRemote ? false : !!m.include_local;
@@ -2069,11 +2075,15 @@ async function submitBindRepo() {
         const projPayload = { rel_path: payload.rel_path, default_ref: (m.rev || "").trim() || null };
         if (payload.origin_url) projPayload.origin_url = payload.origin_url;
         else projPayload.origin_path = payload.origin_path;
-        await apiPost("/api/projects/" + encodeURIComponent(m.wsProjectId) + "/repos", projPayload).catch(() => null);
+        try {
+          cacheProjectTemplate(await apiPost("/api/projects/" + encodeURIComponent(m.wsProjectId) + "/repos", projPayload));
+        } catch (err) { templateError = err; }
       }
     }
-    state.status = await apiFetch("/api/activity");
-    toast(L("仓库绑定成功", "Repository bound"), "success");
+    state.status = await apiFetch("/api/activity").catch(() => state.status);
+    if (templateError) {
+      toast(L("工作区已添加仓库，但未能确认模板已保存。","Workspace repository added. Could not confirm the template was saved.") + " " + localizeError(templateError), "error");
+    } else toast(L("仓库绑定成功", "Repository bound"), "success");
     closeModal();
     render();
   } catch (err) {
@@ -2258,6 +2268,10 @@ document.addEventListener("input", ev => {
       }
       if (id === "mb_rev") m.rev = el.value;
     } else if (m.kind === "projectConfig") {
+      if (m.repoEdit) {
+        changeTemplateInput(m, el);
+        return;
+      }
       if (id === "mpc_origin") {
         m.origin_path = el.value;
         clearInlineFieldError(m, "origin_path", el);
@@ -2821,6 +2835,11 @@ document.addEventListener("click", async ev => {
     openBindRepoModal("workspace", "");
     return;
   }
+  const templateButton = target.closest("[data-template-action]");
+  if (templateButton && state.modal?.kind === "projectConfig") {
+    await handleTemplateAction(state.modal, templateButton);
+    return;
+  }
   const bindProjRepoBtn = target.closest('[data-action="open-bind-project-repo"]');
   if (bindProjRepoBtn) {
     openProjectConfigModal(bindProjRepoBtn.dataset.projectId);
@@ -3332,6 +3351,19 @@ document.addEventListener("keydown", ev => {
   }
   // Modal focus trap & safe Escape handling
   if (state.modal) {
+    if (state.modal.repoEdit) {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        if (!state.modal.busy) closeTemplateEditor(state.modal);
+        return;
+      }
+      if (ev.key === "Enter" && ev.target?.matches?.("#templateRel, #templateRef")) {
+        ev.preventDefault();
+        root_query('[data-template-action="save"]')?.click();
+        return;
+      }
+    }
     if (ev.key === "Tab") {
       const card = document.querySelector("#modalRoot .modal-card");
       const items = modalFocusableList(card);
