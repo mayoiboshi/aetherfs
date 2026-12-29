@@ -92,7 +92,9 @@ function renderEmptyStateView() {
     '<button type="button" class="icon-btn mobile-nav-btn" data-action="toggle-drawer" aria-label="'+esc(t("openNavDrawer"))+'">'+icon("menu",18)+'</button>' +
     '<main class="welcome-workspace"><header><div class="welcome-icon">'+icon("layers",33)+'</div><h1>'+esc(t("createWsInlineTitle"))+
     '</h1><p>'+esc(L("给每个并行任务一个独立的工作副本。可从目录、Git 仓库或快照开始。","Give each parallel task its own copy. Start with a folder, Git repository or snapshot."))+
-    '</p></header>' + renderWorkspaceFormFields("inline", form, getProjects()) +
+    '</p></header>' +
+    (archivedWorkspaces().length?'<p class="muted"><button type="button" class="link-btn" data-action="open-archive">'+icon("archive",14)+' '+esc(L("查看归档工作区","Browse archived workspaces"))+' ('+archivedWorkspaces().length+')</button></p>':'') +
+    renderWorkspaceFormFields("inline", form, getProjects()) +
     '<div class="welcome-actions"><button class="link-btn" data-action="open-create-project">'+icon("folder",14)+' '+esc(t("newProjectShort"))+'</button>' +
     '<button class="btn btn-primary" data-action="direct-spawn-inline" ' + (form.busy ? "disabled" : "") + '>' +
     icon("plus",14) + esc(wsCreateSubmitLabel(form)) + '</button></div></main></div>';

@@ -176,7 +176,7 @@ async function pollIdleState() {
     const current = data => data?.workspaces?.find(w => w.ws_id === id);
     state.status = next;
     renderSidebar();
-    if ((id && !current(next)) || (!id && !state._explicitLedger && getWorkspaces().length)) {
+    if ((id && !current(next)) || (!id && !state._explicitLedger && activeWorkspaces().length)) {
       await selectWorkspace(defaultWorkspaceCandidate(), {keepTab:true});
     } else if (id && JSON.stringify(current(before)) !== JSON.stringify(current(next))) {
       if (await refreshWorkspaceData()) {

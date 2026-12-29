@@ -945,6 +945,8 @@ function canRemoveProject(m) {
 }
 
 function pickNextWorkspaceId(remainingIds, preferredIds) {
+  const active = new Set(activeWorkspaces().map(w=>w.ws_id));
+  remainingIds=remainingIds.filter(id=>active.has(id));
   for (const id of preferredIds || []) {
     if (id && remainingIds.includes(id)) return id;
   }
@@ -1203,6 +1205,7 @@ function renderModal() {
 }
 
 function renderModalInner(root, m) {
+  if (m.kind==="archive") {root.innerHTML=renderArchive(m);return;}
   if (m.kind==="retention") {root.innerHTML=renderHistoryStorage(m);return;}
   if (m.kind === "scratch") {
     root.innerHTML = renderScratchModal(m);

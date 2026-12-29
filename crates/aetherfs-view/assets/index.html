@@ -14,6 +14,7 @@
 /* include:project-order.css */
 /* include:scratch.css */
 /* include:lifecycle.css */
+/* include:archive.css */
 </style>
 </head>
 <body>
@@ -102,7 +103,6 @@ const state = {
   deliveriesData: [],
   deliveriesLoading: false,
   activeTab: "task",
-  wsFilter: "all",
   wsSearch: "",
   collapsedProjects: {},
   selectedFile: null,
@@ -1154,6 +1154,7 @@ async function submitDeleteInput() {
 /* include:identity-repair.js */
 /* include:scratch.js */
 /* include:lifecycle.js */
+/* include:archive.js */
 /* include:dialogs.js */
 
 let deliveryDetailRequest = 0;
@@ -1476,6 +1477,11 @@ async function refreshAll(isAuto) {
         targetId = defaultWorkspaceCandidate();
       }
       state._initialWorkspaceResolved = true;
+      if (!targetId && !validTarget) {
+        state.selectedWsId=null;
+        state.detailResp=null;
+        state.contextResp=null;
+      }
       if (targetId) {
         const changed = state.selectedWsId !== targetId || !!state._explicitLedger;
         state._explicitLedger = false;
@@ -1727,7 +1733,7 @@ function render() {
   }
   if (!state.selectedWsId || !state.detailResp) {
     if (!wsList.length || !state._explicitLedger) {
-      appView.innerHTML = wsList.length
+      appView.innerHTML = activeWorkspaces().length
         ? '<div class="page-body"><div class="empty-note card">' + esc(L("正在加载默认常用工作区…", "Loading default workspace…")) + "</div></div>"
         : renderEmptyStateView();
     } else {
@@ -2171,6 +2177,12 @@ document.addEventListener("input", ev => {
   const el = ev.target;
   if (!el) return;
   const id = el.id;
+  if (id === "archiveSearch" && state.modal?.kind==="archive") {
+    state.modal.query=el.value;
+    const list=document.getElementById("archiveList");
+    if(list){list.innerHTML=archiveList(el.value);list.scrollTop=0}
+    return;
+  }
   if (id === "wsSearchInput") {
     state.wsSearch = el.value;
     sidebarOrder.searchFold = {};
@@ -2481,6 +2493,15 @@ document.addEventListener("toggle", ev => {
 document.addEventListener("click", async ev => {
   const target = ev.target;
   if (!target || !target.closest) return;
+  if (target.closest('[data-action="open-archive"]')) {openArchive();return;}
+  if (target.closest('[data-action="search-archive"]')) {openArchive(state.wsSearch);return;}
+  const archived=target.closest("[data-archive-open]");
+  if (archived) {
+    if(ev.metaKey||ev.ctrlKey||ev.shiftKey||ev.altKey)return;
+    ev.preventDefault();
+    await selectWorkspace(archived.dataset.archiveOpen,{tab:"history"});
+    return;
+  }
   const life=target.closest("[data-lifecycle]");
   if (life) {await historyAction(life.dataset.lifecycle);return;}
   const scratchButton = target.closest("[data-scratch-action]");
@@ -3342,12 +3363,6 @@ document.addEventListener("click", async ev => {
     }
     refreshCurrentView();
     return;
-  }
-
-  const filterBtn = target.closest("#wsFilterSeg button[data-filter]");
-  if (filterBtn) {
-    state.wsFilter = filterBtn.dataset.filter;
-    renderSidebar();
   }
 });
 

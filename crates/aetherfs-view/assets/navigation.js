@@ -2,7 +2,7 @@ function getProjects() { return (state.status && state.status.projects) || []; }
 function getWorkspaces() { return ((state.status && state.status.workspaces) || []).filter(w => w.state !== "removed"); }
 
 function defaultWorkspaceCandidate() {
-  const ws = getWorkspaces();
+  const ws = activeWorkspaces();
   if (!ws.length) return null;
   const projects = getProjects();
   for (const p of projects) {
@@ -72,36 +72,16 @@ function renderSidebar() {
         "</div>"
       : "");
 
-  document.getElementById("sidebarStorageCard").innerHTML =
+  document.getElementById("sidebarStorageCard").innerHTML = archiveEntry() +
     '<button class="storage-compact" data-action="open-ledger-modal" title="' + esc(ledgerTime()) + '">' +
     icon("drive",16) + '<span>' + esc(L("空间用量","Storage")) + '</span><small>' +
     esc(state.ledger ? fmtBytes(globalFootprintBytes()) : "") + '</small>' + icon("chevron",12) + '</button>';
-
-  const allWs = getWorkspaces();
-  const archivedCount = allWs.filter(w => w.state === "dehydrated").length;
-  const activeCount = allWs.filter(w => w.state !== "dehydrated").length;
-  if (archivedCount === 0 && state.wsFilter === "dehydrated") state.wsFilter = "all";
-  if (activeCount === 0 && state.wsFilter === "active" && allWs.length > 0) state.wsFilter = "all";
-
-  if (state.wsFilter !== "all") {
-    const hits = allWs.filter(w => state.wsFilter === "active" ? w.state !== "dehydrated" : w.state === "dehydrated").length;
-    if (!hits) state.wsFilter = "all";
-  }
-  const filterPills = [];
-  const showFilterSeg = allWs.length >= 3 || archivedCount > 0;
-  if (showFilterSeg) {
-    filterPills.push('<button type="button" data-filter="all" aria-pressed="' + (state.wsFilter === "all" ? "true" : "false") + '" class="' + (state.wsFilter === "all" ? "active" : "") + '">' + esc(t("filterAll")) + "</button>");
-    filterPills.push('<button type="button" data-filter="active" aria-pressed="' + (state.wsFilter === "active" ? "true" : "false") + '" class="' + (state.wsFilter === "active" ? "active" : "") + '">' + esc(t("filterActive")) + "</button>");
-    if (archivedCount > 0) filterPills.push('<button type="button" data-filter="dehydrated" aria-pressed="' + (state.wsFilter === "dehydrated" ? "true" : "false") + '" class="' + (state.wsFilter === "dehydrated" ? "active" : "") + '">' + esc(t("filterDehydrated")) + "</button>");
-  }
-  const segCols = Math.max(1, filterPills.length);
 
   document.getElementById("sidebarTreeControls").innerHTML =
     '<div class="ws-controls" style="padding-top:6px">' +
       '<div class="search-box">' + icon("search", 14) +
         '<input type="search" id="wsSearchInput" aria-label="' + esc(t("searchWorkspaces")) + '" placeholder="' + esc(t("searchPlaceholder")) + '" value="' + esc(state.wsSearch) + '">' +
       "</div>" +
-      (showFilterSeg ? '<div class="filter-seg" id="wsFilterSeg" style="grid-template-columns:repeat(' + segCols + ',1fr)">' + filterPills.join("") + "</div>" : "") +
     "</div>";
   const searchInput = document.getElementById("wsSearchInput");
   if (searchInput) {
@@ -162,8 +142,6 @@ function restoreSidebarFocus(anchor) {
 }
 
 function wsMatchesFilter(w, projectName) {
-  if (state.wsFilter === "dehydrated" && w.state !== "dehydrated") return false;
-  if (state.wsFilter === "active" && w.state === "dehydrated") return false;
   const q = state.wsSearch.trim().toLowerCase();
   if (!q) return true;
   return String(w.name || "").toLowerCase().includes(q) ||
@@ -215,7 +193,7 @@ function renderSidebarTree() {
   }
   sidebarOrder.pendingTree = false;
   const anchor = captureSidebarFocus();
-  const allWs = getWorkspaces();
+  const allWs = activeWorkspaces();
   const projects = orderedProjects();
   const projIds = new Set(projects.map(p => p.project_id));
   const blocks = [];
@@ -245,7 +223,7 @@ function renderSidebarTree() {
       "</div>" +
       (collapsed ? "" : '<div class="proj-children" id="' + childrenId + '">' +
         (children.length ? children.map(w => renderWsTreeRow(w, p.default_ws_id)).join("") :
-          '<div class="soft" style="font-size:12px;padding:4px 8px">' + (allWs.some(w => w.project_id === p.project_id) ? esc(t("noMatched")) : esc(L("暂无工作区", "No workspaces yet"))) + "</div>") +
+          '<div class="soft" style="font-size:12px;padding:4px 8px">' + (allWs.some(w => w.project_id === p.project_id) ? esc(t("noMatched")) : esc(L("暂无在用工作区", "No active workspaces"))) + "</div>") +
       "</div>") +
     "</div>");
   });
@@ -260,6 +238,11 @@ function renderSidebarTree() {
     blocks.push('<div class="empty-note" style="padding:14px 8px;font-size:12px">' + esc(t("noWorkspacesMini")) + "</div>");
   } else if (!standalone.length && !projects.length) {
     blocks.push('<div class="soft" style="padding:2px 8px 8px;font-size:12px">' + esc(t("noMatched")) + "</div>");
+  }
+  if (state.wsSearch.trim()) {
+    const matches=archiveRows(state.wsSearch).hits;
+    if (matches) blocks.push('<button type="button" class="link-btn archive-match" data-action="search-archive">'+icon("archive",14)+
+      esc(L("归档中有 "+matches+" 个匹配项",matches+" archived matches"))+'</button>');
   }
   const pending = (state.status?.pending_deletions || []).map(b => {
     const label = b.status==="needs_review" ? L("需要核对", "Review required") :
