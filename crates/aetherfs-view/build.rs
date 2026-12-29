@@ -9,9 +9,12 @@ fn main() {
         "library.css",
         "delivery-status.css",
         "project-repos.css",
+        "project-order.css",
+        "scratch.css",
         "labels.js",
         "readers.js",
         "navigation.js",
+        "project-order.js",
         "account.js",
         "create.js",
         "workspace-state.js",
@@ -27,6 +30,7 @@ fn main() {
         "settings.js",
         "project-repos.js",
         "identity-repair.js",
+        "scratch.js",
         "dialogs.js",
     ] {
         let slot = format!("/* include:{name} */");

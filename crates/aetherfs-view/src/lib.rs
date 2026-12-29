@@ -5,6 +5,7 @@ mod agents;
 mod assets;
 mod delivery_status;
 mod handlers;
+mod scratch;
 mod server;
 
 use aetherfs_cas::CasError;

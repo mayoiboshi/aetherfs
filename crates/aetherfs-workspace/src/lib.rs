@@ -31,6 +31,8 @@ mod publish;
 pub mod remote;
 mod sandbox;
 mod scaffold;
+mod scratch_cleanup;
+pub use scratch_cleanup::{ScratchCleanup, ScratchPreview, ScratchUsage};
 mod snapshot;
 mod rollback;
 pub use rollback::{RollbackPreview, RollbackReceipt};

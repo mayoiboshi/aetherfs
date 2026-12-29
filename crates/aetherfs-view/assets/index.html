@@ -11,6 +11,8 @@
 /* include:library.css */
 /* include:delivery-status.css */
 /* include:project-repos.css */
+/* include:project-order.css */
+/* include:scratch.css */
 </style>
 </head>
 <body>
@@ -562,6 +564,9 @@ function localizeError(err) {
   const msg = data.message || err.message || "";
   const isZh = state.lang === "zh-CN";
   const operationErrors = {
+    SCRATCH_REVIEW_CHANGED: L("临时目录的内容、归属或占用状态已变化。请刷新后重新核对。","Contents, ownership or availability changed. Refresh and review again."),
+    SCRATCH_RECOVERY_REQUIRED: L("出现同名文件或目录变化。冲突文件已保留，请先核对隔离目录。","A folder changed or a name was reused. Review the retained files before continuing."),
+    SCRATCH_BUSY_UNKNOWN: L("无法确认文件是否仍在使用，清理已停止。","Could not verify whether files are open. Cleanup stopped."),
     ASSET_DEVICE_CHANGED: L("素材登记的设备号已变化。请到工作区设置核对存储标识。","The recorded device number changed. Review storage identities in workspace settings."),
     SCRATCH_DEVICE_CHANGED: L("临时目录的设备号已变化，请先在设置中核对存储标识。","The scratch device number changed. Review storage identities in settings first."),
     ASSET_MISSING: L("原素材找不到了，请检查素材库或恢复原件。","The original asset is missing. Check the library or restore the original."),
@@ -954,6 +959,7 @@ function rawVersionUrl(wsId, versionId) {
 
 /* include:readers.js */
 
+/* include:project-order.js */
 /* include:navigation.js */
 
 /* include:account.js */
@@ -1145,6 +1151,7 @@ async function submitDeleteInput() {
 
 /* include:project-repos.js */
 /* include:identity-repair.js */
+/* include:scratch.js */
 /* include:dialogs.js */
 
 let deliveryDetailRequest = 0;
@@ -2164,6 +2171,8 @@ document.addEventListener("input", ev => {
   const id = el.id;
   if (id === "wsSearchInput") {
     state.wsSearch = el.value;
+    sidebarOrder.searchFold = {};
+    sidebarOrder.arranging = false;
     renderSidebarTree();
     return;
   }
@@ -2470,6 +2479,11 @@ document.addEventListener("toggle", ev => {
 document.addEventListener("click", async ev => {
   const target = ev.target;
   if (!target || !target.closest) return;
+  const scratchButton = target.closest("[data-scratch-action]");
+  if (scratchButton) {
+    await handleScratch(scratchButton);
+    return;
+  }
   const identityButton = target.closest("[data-identity-scope]");
   if (identityButton) {
     await openIdentityReview(identityButton);
@@ -2540,6 +2554,8 @@ document.addEventListener("click", async ev => {
     return;
   }
 
+  const orderButton = target.closest("[data-project-tool]");
+  if (orderButton) { projectTool(orderButton); return; }
   const projToggle = target.closest("[data-project-toggle]");
   const projNewTask = target.closest("[data-project-new-task]");
   if (projNewTask) {
@@ -2549,7 +2565,9 @@ document.addEventListener("click", async ev => {
   }
   if (projToggle) {
     const pid = projToggle.dataset.projectToggle;
-    state.collapsedProjects[pid] = !state.collapsedProjects[pid];
+    const folds = projectFolds();
+    folds[pid] = !folds[pid];
+    if (!state.wsSearch.trim()) saveProjectOrder();
     renderSidebarTree();
     return;
   }

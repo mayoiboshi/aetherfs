@@ -105,10 +105,13 @@ impl WorkspaceManager {
             out.push_str("\n");
         }
 
-        if !detail.git_repos.is_empty() {
+        let registered = detail.git_repos.iter().filter(|repo| {
+            detail.workspace_repos.iter().any(|r| r.rel_path == repo.rel_path)
+        }).collect::<Vec<_>>();
+        if !registered.is_empty() {
             out.push_str("## Git Repositories\n\n");
             out.push_str("| Rel Path | Branch | HEAD | Dirty | Origin Counterpart |\n|---|---|---|:---:|---:|\n");
-            for r in &detail.git_repos {
+            for r in registered {
                 out.push_str(&format!(
                     "| `{}` | {} | `{}` | {} | {} |\n",
                     r.rel_path,

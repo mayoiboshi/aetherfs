@@ -15,6 +15,7 @@ mod symlink_restore;
 mod assets;
 mod identity_repair;
 mod scratch_safety;
+mod scratch_cleanup;
 mod delivery_safety;
 mod delivery_lifecycle;
 mod delete_safety;

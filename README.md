@@ -25,6 +25,16 @@ afs ui --port 0 --open
 
 实施顺序和验证数据见 [改进计划与验收](PLAN.md)。当前源码使用 schema 7。试用、升级与回退请先阅读 [发布说明](RELEASE.md)。
 
+## 工作台整理
+
+- 左栏的项目标题可拖动排序，点击文件夹位置的图钉可置顶或取消置顶。也可用「整理项目顺序与置顶」进入排序模式，用上下箭头调整同组项目的位置。标题栏的两个折叠按钮可以全部收起或展开。排列、置顶和折叠状态保存在当前浏览器的工作台站点内，不改变项目归属或默认工作区。搜索时临时展开匹配项。
+- 「设置 → 代码仓库」和工作区信息按 `workspace_repos` 的实际登记显示。临时初始化的 Git 仓库不会自动成为设置项。代码检查、存档和删除保护仍会检查未登记的文件和仓库。
+- 在左栏打开「空间用量 → 清理 scratch」，查看各工作区的逻辑总量、`scratch/` 的逻辑大小和估算独占量。可搜索、只显示可清理的工作区、逐行清理或勾选多项预览。工作区设置里也能直接预览本区。写时复制、硬链接和系统快照会影响实际释放量。
+- 确认清理会永久移除选中工作区顶层托管 `scratch/` 内的内容，包括隐藏文件和链接本身。保留目录与登记，不跟随链接，不清理 `tmp/build-cache`、其他工作目录、素材、存档或定稿。需要保留的文件请先移到 `artifacts/` 等长期目录。
+- 非托管目录、归档工作区、含仓库或特殊文件的目录、占用中或无法验证的目录不可清理。需要核对设备号时先使用工作区设置中的「核对存储标识」。请先停止外部写入，程序无法阻止其他进程开始新的写入。
+- 清理前会复核整批对象和目录内容，发生变化时需要重新预览。暂移后遇到文件冲突会保留新文件和未能归位的旧文件。中断或清理不完整时，检查清单提示的 `quarantine/scratch-*.uncommitted`，普通垃圾回收会跳过这些目录。
+- 工作台 API 按需使用 `GET /api/scratch`（可用 `?ws=` 指定单区）和 `POST /api/scratch/preview`。预览请求只接受 `ws_ids` 数组。`POST /api/scratch/clean` 必须传入相同的编号集合以及预览返回的确认值 `confirm`（取自 `confirmation`）。返回 `cleaned`、`retained` 和实际移除内容的逻辑字节数 `removed_logical_bytes`。没有传入任意清理路径的接口。
+
 ## 项目共享素材库
 
 一个项目可以维护一份游戏原作或大型数据集，工作区按需使用。在工作台打开「素材 → 项目素材库」，选择「导入素材」。默认同时挂载到当前活动工作区，也可以取消勾选。其他工作区在同一页面点「挂载到本区」。项目设置中也可管理整个库。只有一个工作区需要的普通文件仍可放在「本区文件」，这些文件会随工作区正常存档。
@@ -473,6 +483,7 @@ cargo test --workspace --release --locked --no-fail-fast
 node tools/verify-rc.mjs target/release/afs
 node tools/verify-ui.cjs target/release/afs
 node tools/verify-ui.cjs target/release/afs --template-repos
+node tools/verify-ui.cjs target/release/afs --workbench
 node tools/verify-ui.cjs target/release/afs --identities
 python3 tools/verify-scale.py target/release/afs
 ```

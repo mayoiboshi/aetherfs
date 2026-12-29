@@ -1,0 +1,55 @@
+.storage-tabs.seg-toggle {display:inline-flex;width:auto;max-width:100%;margin:0 0 17px}
+.storage-tabs.seg-toggle button {padding:5px 14px;white-space:normal;min-width:0}
+.scratch-entry,.scratch-controls,.scratch-actions,.scratch-review li {
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+}
+.scratch-entry {margin:14px 0 4px}
+.scratch-controls {justify-content:flex-end;margin-bottom:12px}
+.scratch-controls .input {flex:1 1 160px;min-width:0;max-width:340px;margin-right:auto}
+.scratch-controls label {display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:12px}
+.scratch-pane {overflow-wrap:anywhere;line-height:1.55;min-width:0}
+.scratch-pane p {margin:10px 0}
+.scratch-pane input[type="checkbox"] {cursor:pointer;accent-color:var(--accent);height:15px;width:15px;margin:0}
+.scratch-pane input[type="checkbox"]:disabled {cursor:default}
+.scratch-list,.scratch-review {list-style:none;padding:0;margin:0}
+.scratch-table {container-type:inline-size}
+.scratch-list {max-height:clamp(175px,calc(100dvh - 364px),530px);overflow-y:auto;overscroll-behavior:contain}
+.scratch-row {
+  display:grid;align-items:center;gap:12px;grid-template-columns:17px minmax(0,1fr) 116px 112px 122px 110px;
+  padding:11px 6px;border-bottom:1px solid var(--border);font-size:12.5px;
+}
+.scratch-row:nth-last-child(1):not(.scratch-head) {border:0}
+.scratch-row:is(:hover,:focus-within) {background:var(--surface-hover)}
+.scratch-row:has(input:checked):not(.scratch-head) {background:var(--accent-soft)}
+.scratch-name {display:grid;min-width:0;gap:3px}
+.scratch-name strong {font-size:13px;font-weight:580}
+.scratch-pane small,.scratch-row.scratch-head,.scratch-footnote {font-size:11.5px;color:var(--muted)}
+.scratch-row.scratch-head {font-weight:550;padding-top:4px;padding-bottom:8px;background:none}
+.scratch-command,.scratch-total,.scratch-bytes,.scratch-private {text-align:right}
+.scratch-row .num span {display:none}
+.scratch-private {color:var(--muted)}
+.scratch-actions {margin-left:auto;justify-content:flex-end}
+.scratch-actions .btn.btn-danger-solid {background:var(--red);border-color:var(--red);color:var(--surface)}
+.scratch-actions .btn.btn-danger-solid:hover {filter:brightness(.92)}
+.scratch-actions .btn:disabled {cursor:default}
+.scratch-pane .scratch-recovery {font-size:12px;white-space:pre-wrap;user-select:text}
+.scratch-checks {display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0}
+.scratch-checks .link-btn {font-size:12px}
+.scratch-checks .link-btn[hidden] {display:none}
+.scratch-pane .scratch-footnote {margin-bottom:0}
+.scratch-review li {padding:11px 0;border-bottom:1px solid var(--border)}
+.scratch-review .scratch-name {flex:1 1 220px}
+.scratch-review .num {min-width:85px;text-align:right}
+.scratch-pane .scratch-warning {margin:18px 0 0}
+.modal-card:has(.scratch-pane,.storage-tabs) {background:linear-gradient(145deg,var(--glass),var(--chrome)),var(--surface-subtle)}
+.modal-card:has(.scratch-pane) .modal-foot {font-size:12px}
+@container (max-width:710px) {
+  .scratch-row {grid-template-columns:17px minmax(0,1fr) minmax(60px,92px);gap:4px 9px}
+  .scratch-row>input {grid-column:1;grid-row:1}
+  .scratch-name {grid-column:2;grid-row:1}
+  .scratch-command {grid-column:3;grid-row:1}
+  .scratch-row .num {grid-column:2/-1;display:flex;gap:6px;justify-content:space-between;font-size:12px}
+  .scratch-row .num span {display:inline;color:var(--muted)}
+  .scratch-list {max-height:clamp(150px,calc(100dvh - 405px),480px)}
+  .scratch-head .scratch-total,.scratch-head .scratch-private,.scratch-head .scratch-bytes {display:none}
+}

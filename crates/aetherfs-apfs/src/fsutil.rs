@@ -6,6 +6,35 @@ use std::path::Path;
 
 use crate::ApfsError;
 
+/// Move exactly one directory entry between two already opened directories.
+/// RENAME_EXCL also prevents a rollback from replacing a newly created file.
+pub fn move_child_exclusive(
+    from: &fs::File,
+    to: &fs::File,
+    name: &std::ffi::OsStr,
+) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    if Path::new(name).file_name() != Some(name) {
+        return Err(std::io::Error::other("expected a single child name"));
+    }
+    let name = std::ffi::CString::new(name.as_bytes())?;
+    // SAFETY: both descriptors and the nul-terminated name outlive the call.
+    let rc = unsafe {
+        libc::renameatx_np(
+            from.as_raw_fd(),
+            name.as_ptr(),
+            to.as_raw_fd(),
+            name.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 /// Darwin applies the process umask to newly created symlinks. Restore the
 /// link inode's saved mode without following the target or changing umask.
 pub fn symlink_with_mode(target: &Path, link: &Path, mode: u32) -> std::io::Result<()> {

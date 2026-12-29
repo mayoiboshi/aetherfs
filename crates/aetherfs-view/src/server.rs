@@ -112,6 +112,9 @@ pub async fn serve(cfg: UiConfig) -> Result<(), ViewError> {
 fn build_router(home: AetherHome, token: String) -> Router {
     let api = Router::new()
         .route("/status", get(handlers::status))
+        .route("/scratch", get(crate::scratch::usage))
+        .route("/scratch/preview", post(crate::scratch::preview))
+        .route("/scratch/clean", post(crate::scratch::clean))
         .route("/activity", get(handlers::activity))
         .route("/config", get(handlers::get_config).post(handlers::update_config))
         .route("/workspaces", get(handlers::list_workspaces))

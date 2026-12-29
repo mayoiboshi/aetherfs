@@ -761,6 +761,7 @@ async function submitWorkspaceMove() {
   }
   if (state.modal === m) closeModal({clearStack:true});
   state.collapsedProjects[m.to] = false;
+  saveProjectOrder();
   state.projectDetailCache = null;
   await refreshAll(true);
   const target = m.targets.find(p => p.project_id === m.to);
@@ -1202,6 +1203,11 @@ function renderModal() {
 }
 
 function renderModalInner(root, m) {
+  if (m.kind === "scratch") {
+    root.innerHTML = renderScratchModal(m);
+    updateScratchSelection(m);
+    return;
+  }
   if (m.kind === "identityReview") {
     root.innerHTML = renderIdentityReview(m);
     return;
@@ -1476,7 +1482,7 @@ function renderModalInner(root, m) {
     const wsList = (state.ledger?.workspaces || []).slice().sort((a, b) =>
       (b.space_accounting?.private_bytes ?? -1) - (a.space_accounting?.private_bytes ?? -1));
     if (!state.ledger) {
-      root.innerHTML = modalShell(t("ledgerModalTitle"), "", '<p role="status">' +
+      root.innerHTML = modalShell(t("ledgerModalTitle"), "", storageTabs(false) + '<p role="status">' +
         esc(state.ledgerError || L("正在测量磁盘用量…", "Measuring disk usage…")) + '</p>',
         '<button class="btn" data-action="close-modal">' + esc(t("close")) + '</button>');
       return;
@@ -1510,7 +1516,7 @@ function renderModalInner(root, m) {
       }).join("") + "</tbody></table></div>" +
       (envs.length ? advFold(L("运行环境底座池（" + envs.length + "）", "Environment Base Pool (" + envs.length + ")"), '<div class="table-wrap"><table class="data-table"><thead><tr><th>' + esc(L("类型", "Kind")) + '</th><th>' + esc(L("编号", "ID")) + '</th><th class="r">' + esc(L("逻辑大小", "Logical")) + '</th><th class="r">' + esc(L("占用空间", "Allocated")) + "</th></tr></thead><tbody>" +
         envs.map(b => "<tr><td>" + esc(b.kind) + '</td><td class="mono">' + esc(b.env_id) + '</td><td class="r num">' + fmtBytes(b.logical_bytes) + '</td><td class="r num">' + fmtBytes(b.allocated_bytes) + "</td></tr>").join("") + "</tbody></table></div>") : "");
-    root.innerHTML = modalShell(t("ledgerModalTitle"), t("ledgerSub"), body, '<span></span><button class="btn" data-action="close-modal">' + esc(t("close")) + "</button>", true);
+    root.innerHTML = modalShell(t("ledgerModalTitle"), t("ledgerSub"), storageTabs(false) + body, '<span></span><button class="btn" data-action="close-modal">' + esc(t("close")) + "</button>", true);
     return;
   }
 

@@ -140,21 +140,25 @@ function ledgerTime() {
   return measured ? fmtDate(measured) : L("查看用量", "Measure usage");
 }
 
-async function loadLedger() {
-  if (state.ledgerBusy) return;
+let ledgerRequest = 0;
+async function loadLedger(force = false) {
+  if (state.ledgerBusy && !force) return;
+  const seq = ++ledgerRequest;
   state.ledgerBusy = true;
   state.ledgerError = null;
   try {
     const result = await apiFetch("/api/status");
-    if (state.authed) state.ledger = result;
+    if (state.authed && seq === ledgerRequest) state.ledger = result;
   } catch (e) {
-    state.ledgerError = localizeError(e);
+    if (seq === ledgerRequest) state.ledgerError = localizeError(e);
   } finally {
+    if (seq !== ledgerRequest) return;
     state.ledgerBusy = false;
     if (state.authed) {
-      renderSidebar();
+      if (state.activeTab === "space") render();
+      else renderSidebar();
       if (state.modal?.kind === "ledger") renderModal();
-      else if (state.activeTab === "space") render();
+      else if (state.modal?.kind === "scratch") refreshScratchTable(state.modal);
     }
   }
 }

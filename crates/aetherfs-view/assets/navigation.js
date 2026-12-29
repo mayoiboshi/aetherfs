@@ -30,10 +30,10 @@ function wsStatusBadge(w, compact) {
 function wsRepoLabel(w, reposOverride, gitReposOverride) {
   const wr = reposOverride || w.workspace_repos || [];
   const gitRepos = gitReposOverride || w.git_repos || [];
-  const n = wr.length || gitRepos.length;
+  const n = wr.length;
   if (n >= 2 || (w.mode === "git" && n > 1)) return t("gitReposCount", { n: Math.max(n, 1) });
   if (n === 1) {
-    const br = (gitRepos[0] && gitRepos[0].branch) || w.current_branch || "main";
+    const br = gitRepos.find(r => r.rel_path === wr[0].rel_path)?.branch || wr[0].base_ref || w.current_branch || "—";
     return "Git · " + br;
   }
   if (w.mode === "git") return "Git · " + (w.current_branch || "main");
@@ -130,10 +130,11 @@ function captureSidebarFocus() {
   let sel = null;
   if (el.id) sel = "#" + cssAttrVal(el.id).replace(/\s/g, "\\ ");
   else if (el.dataset) {
-    for (const k of ["projectToggle", "filter", "projectNewTask", "delWs", "delProject", "selectWs", "action"]) {
+    for (const k of ["projectToggle", "projectTool", "projectConfig", "filter", "projectNewTask", "delWs", "delProject", "selectWs", "action"]) {
       if (el.dataset[k]) {
         const attr = k.replace(/[A-Z]/g, c => "-" + c.toLowerCase());
         sel = "[" + "data-" + attr + '="' + cssAttrVal(el.dataset[k]) + '"]';
+        if (k === "projectTool" && el.dataset.forProject) sel += '[data-for-project="' + cssAttrVal(el.dataset.forProject) + '"]';
         break;
       }
     }
@@ -207,28 +208,29 @@ function renderWsTreeRow(w, defaultWsId) {
 function renderSidebarTree() {
   const anchor = captureSidebarFocus();
   const allWs = getWorkspaces();
-  const projects = getProjects();
+  const projects = orderedProjects();
   const projIds = new Set(projects.map(p => p.project_id));
   const blocks = [];
 
-  blocks.push('<div class="tree-section-label" style="font-size:12px;padding-top:8px"><span>' + esc(t("projectsTitle")) + '</span>' +
-    '<span class="sec-label-actions"><button class="mini-plus-btn" data-action="open-create-project" title="' + esc(t("newProjectBtn")) + '" aria-label="' + esc(t("newProjectBtn")) + '">' + icon("plus", 14) + "</button></span></div>");
+  blocks.push(projectTreeHeading(projects));
   projects.forEach(p => {
     const q = state.wsSearch.trim().toLowerCase();
     const children = allWs.filter(w => w.project_id === p.project_id && wsMatchesFilter(w, p.name));
     const pMatches = !q || String(p.name).toLowerCase().includes(q) || String(p.description || "").toLowerCase().includes(q);
     if (q && !pMatches && !children.length) return;
-    const collapsed = !q && !!state.collapsedProjects[p.project_id];
+    if (sidebarOrder.arranging) { blocks.push(arrangeProjectRow(p,projects)); return; }
+    const collapsed = !!projectFolds()[p.project_id];
     const delProjLabel = L("删除项目 " + p.name, "Delete project " + p.name);
     const newWsForProjLabel = L("在「" + p.name + "」下新建工作区", "New workspace in " + p.name);
     const childrenId = "proj-children-" + esc(p.project_id);
-    blocks.push('<div class="proj-block">' +
+    blocks.push('<div class="proj-block" data-project-block="' + esc(p.project_id) + '">' +
       '<div class="proj-row proj-row-wrap">' +
-        '<button type="button" class="proj-row-toggle" data-project-toggle="' + esc(p.project_id) + '" aria-expanded="' + (!collapsed ? "true" : "false") + '" aria-controls="' + childrenId + '">' +
+        '<button type="button" class="proj-row-toggle" data-drag-project="' + esc(p.project_id) + '" data-project-toggle="' + esc(p.project_id) + '" aria-expanded="' + (!collapsed ? "true" : "false") + '" aria-controls="' + childrenId + '">' +
           '<span class="proj-caret" style="transform:rotate(' + (collapsed ? -90 : 0) + 'deg)">' + icon("chevron", 12) + "</span>" +
-          '<span style="color:var(--accent);display:inline-flex">' + icon("folder", 14) + "</span>" +
+          '<span class="project-icon-slot" aria-hidden="true"></span>' +
           '<span class="proj-name" title="' + esc(p.name) + '">' + esc(p.name) + "</span>" +
         "</button>" +
+        projectPinButton(p, false) +
         '<button type="button" class="proj-del-btn" data-del-project="' + esc(p.project_id) + '" title="' + esc(delProjLabel) + '" aria-label="' + esc(delProjLabel) + '">' + icon("trash", 12) + "</button>" +
         '<button type="button" class="proj-cfg-btn" data-project-config="' + esc(p.project_id) + '" title="' + esc(L("配置项目仓库模板", "Configure project repo template")) + '" aria-label="' + esc(L("配置项目「" + p.name + "」的仓库模板", "Configure repository template for project " + p.name)) + '">' + icon("sliders", 12) + "</button>" +
         '<button type="button" class="proj-new-ws-btn" data-project-new-task="' + esc(p.project_id) + '" title="' + esc(newWsForProjLabel) + '" aria-label="' + esc(newWsForProjLabel) + '">' + icon("plus", 13) + "</button>" +
@@ -240,7 +242,7 @@ function renderSidebarTree() {
     "</div>");
   });
 
-  const standalone = allWs.filter(w => (!w.project_id || !projIds.has(w.project_id)) && wsMatchesFilter(w, ""));
+  const standalone = sidebarOrder.arranging ? [] : allWs.filter(w => (!w.project_id || !projIds.has(w.project_id)) && wsMatchesFilter(w, ""));
   if (standalone.length || !projects.length) {
     blocks.push('<div class="tree-section-label" style="font-size:12px"><span>' + esc(t("standaloneTitle")) + '</span></div>');
   }
@@ -291,7 +293,7 @@ function renderWorkspaceShell() {
   const currentDelivery = (state.activeTab === "task" && deliveries.find(d => d.delivery_id === state.review?.source)) || deliveries[0];
   const primaryLabel = deliveryStage(currentDelivery)==="applied" ? L("查看交付","View delivery") : deliveryAction(currentDelivery);
   const st = wsPrimaryStatus(w, health);
-  const repoCount = (d.workspace_repos && d.workspace_repos.length) || (d.git_repos ? d.git_repos.length : 0) || 0;
+  const repoCount = d.workspace_repos?.length || 0;
   const originPath = w.origin_path || (d.workspace_repos && d.workspace_repos[0] && d.workspace_repos[0].origin_path) || "";
   const sessionState = state.detailResp.managed
     ? L("托管会话运行中（通过 afs run 管理）", "Managed session active (via afs run)")

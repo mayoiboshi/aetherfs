@@ -45,30 +45,29 @@ function renderSpaceAdminTab() {
     (sa.note ? '<p class="soft" style="font-size:12px;margin:0;line-height:1.5">' + esc(sa.note) + "</p>" : "") +
     '<div style="margin-top:8px"><button class="btn btn-sm" data-action="open-ledger-modal">' + icon("drive", 12) + "<span>" + esc(L("打开全局空间明细（含排行与底座池）", "Open Global Storage Breakdown")) + "</span></button></div>";
 
-  const spaceCard = !state.ledger ? '<div role="status">' + esc(state.ledgerError ||
-    L("正在测量磁盘用量…", "Measuring disk usage…")) + '</div>' : '<div class="card card-pad">' +
+  const scratchButton = d.workspace.state === "active" ? scratchEntry(d.workspace.ws_id) : "";
+  const spaceCard = !state.ledger ? '<div class="identity-heading"><span role="status">' + esc(state.ledgerError ||
+    L("正在测量磁盘用量…", "Measuring disk usage…")) + '</span>' + scratchButton + '</div>' : '<div class="card card-pad">' +
     '<div class="card-head"><h2 class="card-title">' + icon("drive", 15) + " " + esc(t("estPhysical")) + "</h2><span class=\"pill pill-blue\">" + esc(ledgerTime()) + "</span></div>" +
     '<p style="margin:0;font-size:13.5px;line-height:1.65">' +
       esc(L("本工作区新增 ", "New here ")) + '<strong class="num">' + esc(fmtBytes(privB)) + "</strong>" +
       " · " + esc(L("与其他工作区共享 ", "Shared ")) + '<strong class="num">' + esc(fmtBytes(cowB)) + "</strong>" +
       " · " + esc(L("全局占用 ", "Total ")) + '<strong class="num" style="color:var(--accent)">' + esc(fmtBytes(globalFootprintBytes())) + "</strong>" +
     "</p>" +
+    '<div class="scratch-entry">' + scratchButton + scratchEntry() + '</div>' +
     advFold(L("查看详细空间账本与口径说明", "View Detailed Storage Ledger & Accounting Notes"), spaceFoldBody) +
   "</div>";
 
   // Card 2: Code repositories — Chinese headers + branch/status/origin, tech fold for baseline/paths
   const baselines = d.workspace_repos || [];
-  const gitLive = d.git_repos || [];
-  const repoChanges = (state.detailResp && state.detailResp.repo_changes) || [];
-  const mergedRepoNames = [];
-  baselines.forEach(b => { if (!mergedRepoNames.includes(b.rel_path)) mergedRepoNames.push(b.rel_path); });
-  repoChanges.forEach(r => { if (!mergedRepoNames.includes(r.rel_path)) mergedRepoNames.push(r.rel_path); });
-  gitLive.forEach(r => { if (!mergedRepoNames.includes(r.rel_path)) mergedRepoNames.push(r.rel_path); });
-
-  const wsRepoTableRows = mergedRepoNames.map(rel => {
-    const b = baselines.find(x => x.rel_path === rel) || {};
-    const ch = repoChanges.find(x => x.rel_path === rel) || {};
-    const gl = gitLive.find(x => x.rel_path === rel) || {};
+  // Git discovery is used by review and recovery. Only a saved workspace
+  // binding creates a settings row, even if its working tree is now missing.
+  const gitLive = new Map((d.git_repos || []).map(r => [r.rel_path,r]));
+  const repoChanges = new Map((state.detailResp.repo_changes || []).map(r => [r.rel_path,r]));
+  const wsRepoTableRows = baselines.map(b => {
+    const rel = b.rel_path;
+    const ch = repoChanges.get(rel) || {};
+    const gl = gitLive.get(rel) || {};
     const branch = gl.branch || b.base_ref || (d.workspace.current_branch && rel === "." ? d.workspace.current_branch : "") || "—";
     const statusHtml = renderRepoStatus(ch);
     return "<tr>" +
@@ -79,10 +78,10 @@ function renderSpaceAdminTab() {
     "</tr>";
   }).join("");
 
-  const repoTechBody = (mergedRepoNames.length
+  const repoTechBody = (baselines.length
     ? '<div class="table-wrap"><table class="data-table"><thead><tr><th>rel_path</th><th>origin_path</th><th>base_commit</th><th>inherited_local</th><th>env_id</th></tr></thead><tbody>' +
-      mergedRepoNames.map(rel => {
-        const b = baselines.find(x => x.rel_path === rel) || {};
+      baselines.map(b => {
+        const rel = b.rel_path;
         return "<tr><td class=\"mono\">" + esc(rel) + '</td><td class="mono" style="font-size:12px">' + esc(b.origin_path || "—") + "</td><td>" + (b.base_commit ? shaChip(b.base_commit) : "—") + "</td><td>" + (b.inherited_local ? "true" : "false") + '</td><td class="mono">' + esc(b.env_id || "—") + "</td></tr>";
       }).join("") + "</tbody></table></div>"
     : '<div class="muted">' + esc(L("暂无基线记录", "No baseline records")) + "</div>");
@@ -100,9 +99,9 @@ function renderSpaceAdminTab() {
         '<button class="btn btn-sm" data-action="open-move-ws">' + icon("folder", 12) + "<span>" + esc(L("移动工作区…", "Move Workspace…")) + "</span></button>" + projBindBtn +
         '<button class="btn btn-sm" data-action="open-bind-repo" ' + (d.workspace.state !== "active" ? "disabled" : "") + ">" + icon("plus", 12) + "<span>" + esc(t("bindRepoBtn")) + "</span></button>" +
       "</div></div></div>" +
-    (mergedRepoNames.length
+    (baselines.length
       ? '<div class="table-wrap"' + tableScrollAttrs() + '><table class="data-table repo-status-table"><thead><tr><th>' + esc(L("仓库目录", "Folder")) + "</th><th>" + esc(L("当前分支", "Branch")) + "</th><th>" + esc(L("状态", "Status")) + "</th><th>" + esc(L("来源", "Source")) + "</th></tr></thead><tbody>" + wsRepoTableRows + "</tbody></table></div>"
-      : '<div class="empty-note" style="padding:14px">' + esc(L("尚未添加 Git 仓库（当前为普通目录工作区）。点击「添加仓库」可从本地目录或 Git 链接添加。", "No Git repositories added yet. Click Add Repository to add from a local folder or Git URL.")) + "</div>") +
+      : '<div class="empty-note" style="padding:14px">' + esc(L("此工作区尚未登记仓库。可从本地目录或 Git 链接添加。", "No repositories registered in this workspace. Add a local repository or a Git URL.")) + "</div>") +
     '<div style="padding:0 16px 12px">' + advFold(L("查看底层基线与路径明细", "View Baseline & Path Details"), repoTechBody) + "</div>" +
   "</div>";
 
@@ -115,7 +114,7 @@ function renderSpaceAdminTab() {
     { rel: "docs/", desc: L("设计文档与调研笔记", "Design docs and research notes") },
     { rel: "repos/", desc: L("代码仓库目录", "Code repositories") },
     { rel: "artifacts/", desc: L("交付物目录（草稿与定稿来源）", "Deliverables folder (drafts & deliverables)") },
-    { rel: "scratch/", desc: L("临时实验目录（不纳入存档与对比）", "Scratch space (excluded from checkpoints/diffs)") }
+    { rel: "scratch/", desc: L("仅托管的临时目录可清理，普通同名目录按工作数据保留", "Only managed scratch is disposable. Other folders with this name are kept.") }
   ];
   const layoutFoldBody = '<div class="table-wrap"><table class="data-table"><thead><tr><th>' + esc(L("目录 / 文件", "Entry")) + "</th><th>" + esc(L("用途", "Purpose")) + "</th><th>" + esc(L("操作", "Actions")) + "</th></tr></thead><tbody>" +
     entries.map(e => {

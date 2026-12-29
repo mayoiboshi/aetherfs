@@ -317,6 +317,63 @@ async fn bearer_post(addr: SocketAddr, path: &str, token: &str, body: &Value) ->
 }
 
 #[tokio::test]
+async fn scratch_api_reviews_specific_workspaces_and_refuses_unreviewed_changes() {
+    let (_guard, fx) = setup_fixture().await;
+    let m = WorkspaceManager::open(fx.home.clone()).unwrap();
+    let a = m.spawn(SpawnRequest::default()).unwrap();
+    let b = m.spawn(SpawnRequest::default()).unwrap();
+    let id = &a.workspace.ws_id;
+    let cache = a.paths.work.join("scratch/cache");
+    fs::write(&cache, "test").unwrap();
+    fs::write(b.paths.work.join("scratch/other"), "unchanged").unwrap();
+    let srv = start_server(fx.home.clone(), None).await;
+    let res = bearer_get(srv.addr, &format!("/api/scratch?ws={id}"), &srv.token).await;
+    assert_eq!(res.status, 200, "{}", res.text());
+    assert_eq!(res.json()[0]["usage"]["logical_bytes"], 4);
+    assert_eq!(res.json().as_array().unwrap().len(), 1);
+    let post = |route: &'static str, body: Value| {
+        let addr = srv.addr;
+        let token = srv.token.clone();
+        async move { bearer_post(addr, route, &token, &body).await }
+    };
+    let review = "/api/scratch/preview";
+    let clean = "/api/scratch/clean";
+    let scope = json!({"ws_ids":[id]});
+    assert_eq!(post(review, json!({"ws_ids":[]})).await.status, 400);
+    assert_eq!(post(review, json!({"ws_ids":[id,id]})).await.status, 400);
+    assert_ne!(post(clean, scope.clone()).await.status, 200);
+    assert_eq!(
+        post(clean, json!({"ws_ids":[id],"confirm":"old"}))
+            .await
+            .status,
+        409
+    );
+    let plan = post(review, scope.clone()).await.json();
+    let mut body = json!({"ws_ids":[id],"confirm":plan["confirmation"]});
+    assert_eq!(
+        bearer_post(srv.addr, clean, "invalid", &body).await.status,
+        401
+    );
+    let mut invalid = body.clone();
+    invalid["path"] = json!("docs");
+    assert_ne!(post(clean, invalid).await.status, 200);
+    fs::write(&cache, "later").unwrap();
+    assert_eq!(post(clean, body.clone()).await.status, 409);
+    assert_eq!(fs::read_to_string(&cache).unwrap(), "later");
+    body["confirm"] = post(review, scope).await.json()["confirmation"].clone();
+    let result = post(clean, body.clone()).await;
+    assert_eq!(result.status, 200, "{}", result.text());
+    assert_eq!(result.json()["cleaned"], json!([id]));
+    assert_eq!(result.json()["removed_logical_bytes"], 5);
+    assert!(!cache.exists());
+    assert_eq!(
+        fs::read_to_string(b.paths.work.join("scratch/other")).unwrap(),
+        "unchanged"
+    );
+    assert_eq!(post(clean, body).await.status, 409);
+}
+
+#[tokio::test]
 async fn template_repo_http_supports_atomic_edit_and_conditional_removal() {
     let (_guard, fx) = setup_fixture().await;
     let srv = start_server(fx.home.clone(), None).await;
