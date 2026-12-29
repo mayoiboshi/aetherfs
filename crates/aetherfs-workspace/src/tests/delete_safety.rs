@@ -57,12 +57,25 @@ fn workspace_delete_clean_removes_owned_copy_and_preserves_origin() {
         .unwrap();
     let delivery_id = frozen.delivery.delivery_id.clone();
     assert!(home.delivery_dir(&delivery_id).is_dir());
-    assert!(mgr.workspace_delete_preflight(&ws_id).unwrap().requires_force);
-    let preview = mgr.apply_delivery_dry_run(DeliveryApplyDryRunRequest {
-        delivery_id: delivery_id.clone(), branch: Some("review-independent".into()), target_dir: None,
-    }).unwrap();
-    assert!(mgr.workspace_delete_preflight(&ws_id).unwrap().requires_force);
-    mgr.apply_delivery_confirm(&delivery_id,preview.plan_id.as_deref().unwrap()).unwrap();
+    assert!(
+        mgr.workspace_delete_preflight(&ws_id)
+            .unwrap()
+            .requires_force
+    );
+    let preview = mgr
+        .apply_delivery_dry_run(DeliveryApplyDryRunRequest {
+            delivery_id: delivery_id.clone(),
+            branch: Some("review-independent".into()),
+            target_dir: None,
+        })
+        .unwrap();
+    assert!(
+        mgr.workspace_delete_preflight(&ws_id)
+            .unwrap()
+            .requires_force
+    );
+    mgr.apply_delivery_confirm(&delivery_id, preview.plan_id.as_deref().unwrap())
+        .unwrap();
     let retained = mgr.workspace_delete_preflight(&ws_id).unwrap();
     assert!(retained.can_delete_directly, "{retained:?}");
     assert!(retained.will_delete_deliveries && retained.will_delete_snapshots);
@@ -195,16 +208,31 @@ fn workspace_delete_busy_and_unsaved_guards_block_without_force() {
         summary: None,
     })
     .unwrap();
-    let check=mgr.workspace_delete_preflight(&id2).unwrap();
-    assert!(check.risks.iter().any(|r|r.kind=="local_publication"));
-    assert_eq!(mgr.workspace_delete(&id2,false).unwrap_err().exit_code(),3);
-    let release=mgr.delivery_create(DeliveryCreateRequest{
-        ws_id:id2.clone(),title:"Output".into(),summary:None,evidence:vec![],commit_message:None,branch:None,
-    }).unwrap();
-    let plan=mgr.apply_delivery_dry_run(DeliveryApplyDryRunRequest{
-        delivery_id:release.delivery.delivery_id.clone(),branch:None,target_dir:Some(tmp.path().join("outside")),
-    }).unwrap();
-    mgr.apply_delivery_confirm(&release.delivery.delivery_id,&plan.plan_id.unwrap()).unwrap();
+    let check = mgr.workspace_delete_preflight(&id2).unwrap();
+    assert!(check.risks.iter().any(|r| r.kind == "local_publication"));
+    assert_eq!(
+        mgr.workspace_delete(&id2, false).unwrap_err().exit_code(),
+        3
+    );
+    let release = mgr
+        .delivery_create(DeliveryCreateRequest {
+            ws_id: id2.clone(),
+            title: "Output".into(),
+            summary: None,
+            evidence: vec![],
+            commit_message: None,
+            branch: None,
+        })
+        .unwrap();
+    let plan = mgr
+        .apply_delivery_dry_run(DeliveryApplyDryRunRequest {
+            delivery_id: release.delivery.delivery_id.clone(),
+            branch: None,
+            target_dir: Some(tmp.path().join("outside")),
+        })
+        .unwrap();
+    mgr.apply_delivery_confirm(&release.delivery.delivery_id, &plan.plan_id.unwrap())
+        .unwrap();
     let res = mgr.workspace_delete(&id2, false).unwrap();
     assert!(res.removed_dir);
     assert_origin_untouched(&origin, &base_commit);
@@ -547,401 +575,658 @@ fn identical_imports_share_a_baseline_and_report_modified_dependencies() {
 
 #[test]
 fn inspect_all_stashes_aliases_and_unresolved_refs_without_mutating_git() {
-    let (tmp,_,mgr)=setup();
-    let origin=tmp.path().join("origin");
+    let (tmp, _, mgr) = setup();
+    let origin = tmp.path().join("origin");
     init_git_repo(&origin);
-    git(&origin,&["branch","inherited"]);
-    let w=spawn_git_ws(&mgr,&origin,None);
-    let id=&w.workspace.ws_id;
-    let work=&w.paths.work;
-    git(work,&["branch","alias"]);
-    assert!(mgr.workspace_delete_preflight(id).unwrap().can_delete_directly);
-    for item in ["first","second"] {
-        fs::write(work.join("tracked.txt"),item).unwrap();
-        git(work,&["stash","push","-m",item]);
+    git(&origin, &["branch", "inherited"]);
+    let w = spawn_git_ws(&mgr, &origin, None);
+    let id = &w.workspace.ws_id;
+    let work = &w.paths.work;
+    git(work, &["branch", "alias"]);
+    assert!(
+        mgr.workspace_delete_preflight(id)
+            .unwrap()
+            .can_delete_directly
+    );
+    for item in ["first", "second"] {
+        fs::write(work.join("tracked.txt"), item).unwrap();
+        git(work, &["stash", "push", "-m", item]);
     }
-    let stashes=git(work,&["stash","list","--format=%H"]);
-    let check=mgr.workspace_delete_preflight(id).unwrap();
-    assert_eq!(check.risks.iter().filter(|r| r.kind=="stash").count(),2,"{check:?}");
-    assert_eq!(mgr.workspace_delete(id,false).unwrap_err().exit_code(),3);
-    assert_eq!(stashes,git(work,&["stash","list","--format=%H"]));
-    git(work,&["stash","clear"]);
-    fs::write(work.join(".git/refs/heads/unreadable"),b"incomplete").unwrap();
-    let check=mgr.workspace_delete_preflight(id).unwrap();
+    let stashes = git(work, &["stash", "list", "--format=%H"]);
+    let check = mgr.workspace_delete_preflight(id).unwrap();
+    assert_eq!(
+        check.risks.iter().filter(|r| r.kind == "stash").count(),
+        2,
+        "{check:?}"
+    );
+    assert_eq!(mgr.workspace_delete(id, false).unwrap_err().exit_code(), 3);
+    assert_eq!(stashes, git(work, &["stash", "list", "--format=%H"]));
+    git(work, &["stash", "clear"]);
+    fs::write(work.join(".git/refs/heads/unreadable"), b"incomplete").unwrap();
+    let check = mgr.workspace_delete_preflight(id).unwrap();
     assert!(check.requires_force);
-    assert!(check.risks.iter().any(|r| r.kind=="unverifiable_git"));
+    assert!(check.risks.iter().any(|r| r.kind == "unverifiable_git"));
 }
 
 #[test]
 fn ignored_entries_require_evidence_even_next_to_rebuildable_dependencies() {
-    let (tmp,_,mgr)=setup();
-    let origin=tmp.path().join("origin");
+    let (tmp, _, mgr) = setup();
+    let origin = tmp.path().join("origin");
     init_git_repo(&origin);
-    fs::write(origin.join(".gitignore"),"node_modules/\n").unwrap();
-    fs::write(origin.join("package-lock.json"),"{}").unwrap();
-    git(&origin,&["add","-A"]);
-    git(&origin,&["commit","-m","ignore dependencies"]);
-    let dep=tmp.path().join("base");
+    fs::write(origin.join(".gitignore"), "node_modules/\n").unwrap();
+    fs::write(origin.join("package-lock.json"), "{}").unwrap();
+    git(&origin, &["add", "-A"]);
+    git(&origin, &["commit", "-m", "ignore dependencies"]);
+    let dep = tmp.path().join("base");
     fs::create_dir(&dep).unwrap();
-    fs::write(dep.join("vendor.js"),b"code").unwrap();
-    let env=mgr.store().build_env_base("npm",&origin.join("package-lock.json"),&dep,Path::new("node_modules"),None).unwrap();
-    let w=mgr.spawn(SpawnRequest{source:SpawnSource::Git{repo_path:origin,rev:None},
-        env:EnvMountSpec::EnvId(env.env_id),..Default::default()}).unwrap();
-    let id=&w.workspace.ws_id;
-    let modules=w.paths.work.join("node_modules");
-    let before=mgr.workspace_delete_preflight(id).unwrap();
-    assert!(before.can_delete_directly,"{before:?}");
-    for i in 0..53 {fs::write(modules.join(format!("{i:02}.md")),b"note").unwrap();}
-    let local=mgr.workspace_delete_preflight(id).unwrap();
-    assert_eq!(local.ignored_files.len(),50);
-    assert_eq!(local.ignored_file_total,53);
-    assert_eq!(local.ignored_bytes,53*4);
-    fs::write(modules.join("vendor.js"),b"edit").unwrap();
-    assert_eq!(mgr.workspace_delete_preflight(id).unwrap().ignored_file_total,54);
-    fs::set_permissions(&modules,fs::Permissions::from_mode(0o000)).unwrap();
-    let denied=mgr.workspace_delete_preflight(id);
-    fs::set_permissions(&modules,fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(dep.join("vendor.js"), b"code").unwrap();
+    let env = mgr
+        .store()
+        .build_env_base(
+            "npm",
+            &origin.join("package-lock.json"),
+            &dep,
+            Path::new("node_modules"),
+            None,
+        )
+        .unwrap();
+    let w = mgr
+        .spawn(SpawnRequest {
+            source: SpawnSource::Git {
+                repo_path: origin,
+                rev: None,
+            },
+            env: EnvMountSpec::EnvId(env.env_id),
+            ..Default::default()
+        })
+        .unwrap();
+    let id = &w.workspace.ws_id;
+    let modules = w.paths.work.join("node_modules");
+    let before = mgr.workspace_delete_preflight(id).unwrap();
+    assert!(before.can_delete_directly, "{before:?}");
+    for i in 0..53 {
+        fs::write(modules.join(format!("{i:02}.md")), b"note").unwrap();
+    }
+    let local = mgr.workspace_delete_preflight(id).unwrap();
+    assert_eq!(local.ignored_files.len(), 50);
+    assert_eq!(local.ignored_file_total, 53);
+    assert_eq!(local.ignored_bytes, 53 * 4);
+    fs::write(modules.join("vendor.js"), b"edit").unwrap();
+    assert_eq!(
+        mgr.workspace_delete_preflight(id)
+            .unwrap()
+            .ignored_file_total,
+        54
+    );
+    fs::set_permissions(&modules, fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = mgr.workspace_delete_preflight(id);
+    fs::set_permissions(&modules, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(!denied.unwrap().verification_complete);
 }
 
 #[test]
 fn a_checkpoint_can_be_the_only_remaining_copy_of_a_draft_or_staged_change() {
-    for staged in [false,true] {
-        let (tmp,_,mgr)=setup();
-        let origin=tmp.path().join("history");
+    for staged in [false, true] {
+        let (tmp, _, mgr) = setup();
+        let origin = tmp.path().join("history");
         init_git_repo(&origin);
-        let w=spawn_git_ws(&mgr,&origin,None);
-        let id=&w.workspace.ws_id;
-        let file=w.paths.work.join("tracked.txt");
-        let old=fs::read(&file).unwrap();
-        fs::write(&file,b"draft").unwrap();
+        let w = spawn_git_ws(&mgr, &origin, None);
+        let id = &w.workspace.ws_id;
+        let file = w.paths.work.join("tracked.txt");
+        let old = fs::read(&file).unwrap();
+        fs::write(&file, b"draft").unwrap();
         if staged {
-            git(&w.paths.work,&["add","tracked.txt"]);
-            fs::write(&file,&old).unwrap();
+            git(&w.paths.work, &["add", "tracked.txt"]);
+            fs::write(&file, &old).unwrap();
         }
-        let snap=mgr.checkpoint(id,None).unwrap().snapshot.snap_id;
-        fs::write(&file,&old).unwrap();
-        git(&w.paths.work,&["reset","-q","HEAD","--","tracked.txt"]);
-        let check=mgr.workspace_delete_preflight(id).unwrap();
-        assert!(check.risks.iter().any(|r|r.kind=="history_only" && r.path.contains(&snap)),"{check:?}");
-        assert!(mgr.workspace_delete(id,false).is_err());
+        let snap = mgr.checkpoint(id, None).unwrap().snapshot.snap_id;
+        fs::write(&file, &old).unwrap();
+        git(&w.paths.work, &["reset", "-q", "HEAD", "--", "tracked.txt"]);
+        let check = mgr.workspace_delete_preflight(id).unwrap();
+        assert!(
+            check
+                .risks
+                .iter()
+                .any(|r| r.kind == "history_only" && r.path.contains(&snap)),
+            "{check:?}"
+        );
+        assert!(mgr.workspace_delete(id, false).is_err());
         assert!(mgr.store.db().get_snapshot(&snap).unwrap().is_some());
     }
 }
 
 #[test]
 fn stale_removal_previews_never_authorize_new_bytes_or_members() {
-    let (tmp,_,mgr)=setup();
-    let origin=tmp.path().join("origin");
+    let (tmp, _, mgr) = setup();
+    let origin = tmp.path().join("origin");
     init_git_repo(&origin);
-    let project=mgr.project_create(CreateProjectRequest{name:"scope".into(),root_path:None,
-        description:None,create_default_workspace:false}).unwrap().project.project_id;
-    let w=spawn_git_ws(&mgr,&origin,Some(project.clone()));
-    let id=&w.workspace.ws_id;
-    let file=w.paths.work.join("tracked.txt");
-    fs::write(&file,b"draft").unwrap();
-    let token=mgr.workspace_delete_preflight(id).unwrap().confirmation;
-    fs::write(&file,b"other").unwrap();
-    assert_eq!(mgr.workspace_delete_checked(id,true,Some(&token)).unwrap_err().error_code(),"DELETE_PREFLIGHT_STALE");
-    let batch=mgr.project_delete_preflight(&project).unwrap();
-    assert!(batch.requires_force && batch.workspaces.len()==1);
-    let other=spawn_git_ws(&mgr,&origin,Some(project.clone()));
-    assert_eq!(mgr.project_delete_checked(&project,true,true,Some(&batch.confirmation)).unwrap_err().error_code(),"DELETE_PREFLIGHT_STALE");
-    assert_eq!(fs::read(file).unwrap(),b"other");
+    let project = mgr
+        .project_create(CreateProjectRequest {
+            name: "scope".into(),
+            root_path: None,
+            description: None,
+            create_default_workspace: false,
+        })
+        .unwrap()
+        .project
+        .project_id;
+    let w = spawn_git_ws(&mgr, &origin, Some(project.clone()));
+    let id = &w.workspace.ws_id;
+    let file = w.paths.work.join("tracked.txt");
+    fs::write(&file, b"draft").unwrap();
+    let token = mgr.workspace_delete_preflight(id).unwrap().confirmation;
+    fs::write(&file, b"other").unwrap();
+    assert_eq!(
+        mgr.workspace_delete_checked(id, true, Some(&token))
+            .unwrap_err()
+            .error_code(),
+        "DELETE_PREFLIGHT_STALE"
+    );
+    let batch = mgr.project_delete_preflight(&project).unwrap();
+    assert!(batch.requires_force && batch.workspaces.len() == 1);
+    let other = spawn_git_ws(&mgr, &origin, Some(project.clone()));
+    assert_eq!(
+        mgr.project_delete_checked(&project, true, true, Some(&batch.confirmation))
+            .unwrap_err()
+            .error_code(),
+        "DELETE_PREFLIGHT_STALE"
+    );
+    assert_eq!(fs::read(file).unwrap(), b"other");
     assert!(other.paths.root.exists());
-    let token=mgr.workspace_delete_preflight(id).unwrap().confirmation;
-    mgr.workspace_delete_checked(id,true,Some(&token)).unwrap();
+    let token = mgr.workspace_delete_preflight(id).unwrap().confirmation;
+    mgr.workspace_delete_checked(id, true, Some(&token))
+        .unwrap();
     assert!(other.paths.root.exists());
 }
 
 #[test]
-fn review_imported_refs_and_stash_must_still_have_an_independent_copy(){
-    for kind in ["branch","stash","origin"]{
-        let (tmp,_,mgr)=setup();
-        let origin=tmp.path().join("origin");
+fn review_imported_refs_and_stash_must_still_have_an_independent_copy() {
+    for kind in ["branch", "stash", "origin"] {
+        let (tmp, _, mgr) = setup();
+        let origin = tmp.path().join("origin");
         init_git_repo(&origin);
-        if kind=="branch"{
-            git(&origin,&["checkout","-b","unique"]);
-            git(&origin,&["commit","--allow-empty","-m","private"]);
-            git(&origin,&["checkout","main"]);
-        }else if kind=="stash" {
-            for value in ["one","two"]{
-                fs::write(origin.join("tracked.txt"),value).unwrap();
-                git(&origin,&["stash","push","-m",value]);
+        if kind == "branch" {
+            git(&origin, &["checkout", "-b", "unique"]);
+            git(&origin, &["commit", "--allow-empty", "-m", "private"]);
+            git(&origin, &["checkout", "main"]);
+        } else if kind == "stash" {
+            for value in ["one", "two"] {
+                fs::write(origin.join("tracked.txt"), value).unwrap();
+                git(&origin, &["stash", "push", "-m", value]);
             }
         }
-        let w=mgr.spawn(SpawnRequest{source:SpawnSource::Git{repo_path:origin.clone(),rev:None},include_local:true,..Default::default()}).unwrap();
-        let id=&w.workspace.ws_id;
-        assert!(mgr.workspace_delete_preflight(id).unwrap().can_delete_directly,"{kind}");
-        match kind{
-            "branch"=>{git(&origin,&["branch","-D","unique"]);},
-            "stash"=>{git(&origin,&["stash","drop","stash@{1}"]);},
-            _=>fs::rename(&origin,tmp.path().join("offline")).unwrap(),
+        let w = mgr
+            .spawn(SpawnRequest {
+                source: SpawnSource::Git {
+                    repo_path: origin.clone(),
+                    rev: None,
+                },
+                include_local: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let id = &w.workspace.ws_id;
+        assert!(
+            mgr.workspace_delete_preflight(id)
+                .unwrap()
+                .can_delete_directly,
+            "{kind}"
+        );
+        match kind {
+            "branch" => {
+                git(&origin, &["branch", "-D", "unique"]);
+            }
+            "stash" => {
+                git(&origin, &["stash", "drop", "stash@{1}"]);
+            }
+            _ => fs::rename(&origin, tmp.path().join("offline")).unwrap(),
         }
-        assert!(mgr.workspace_delete_preflight(id).unwrap().requires_force,"{kind}");
+        assert!(
+            mgr.workspace_delete_preflight(id).unwrap().requires_force,
+            "{kind}"
+        );
     }
 }
 
 #[test]
-fn review_incomplete_scans_and_external_archive_writes_stop_confirmation(){
-    let (_tmp,_,mgr)=setup();
-    let w=mgr.spawn(Default::default()).unwrap();
-    let id=&w.workspace.ws_id;
-    let work=&w.paths.work;
-    let file=work.join("note");
-    fs::write(&file,"first").unwrap();
-    assert!(Command::new("mkfifo").arg(work.join("pipe")).status().unwrap().success());
-    let check=mgr.workspace_delete_preflight(id).unwrap();
-    fs::write(&file,"other").unwrap();
-    assert!(mgr.workspace_delete_checked(id,true,Some(&check.confirmation)).is_err());
+fn review_incomplete_scans_and_external_archive_writes_stop_confirmation() {
+    let (_tmp, _, mgr) = setup();
+    let w = mgr.spawn(Default::default()).unwrap();
+    let id = &w.workspace.ws_id;
+    let work = &w.paths.work;
+    let file = work.join("note");
+    fs::write(&file, "first").unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(work.join("pipe"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let check = mgr.workspace_delete_preflight(id).unwrap();
+    fs::write(&file, "other").unwrap();
+    assert!(
+        mgr.workspace_delete_checked(id, true, Some(&check.confirmation))
+            .is_err()
+    );
     assert!(check.confirmation.is_empty());
     fs::remove_file(work.join("pipe")).unwrap();
     mgr.dehydrate(id).unwrap();
-    let pre=mgr.workspace_delete_preflight(id).unwrap();
+    let pre = mgr.workspace_delete_preflight(id).unwrap();
     fs::create_dir_all(work).unwrap();
-    fs::write(&file,"late").unwrap();
-    assert!(mgr.workspace_delete_checked(id,true,Some(&pre.confirmation)).is_err());
-    assert_eq!(fs::read(file).unwrap(),b"late");
+    fs::write(&file, "late").unwrap();
+    assert!(
+        mgr.workspace_delete_checked(id, true, Some(&pre.confirmation))
+            .is_err()
+    );
+    assert_eq!(fs::read(file).unwrap(), b"late");
 }
 
 #[test]
-fn review_deletion_only_history_survives_in_plain_and_git_snapshots(){
-    for plain in [true,false] {
-        let (tmp,_,mgr)=setup();
-        let w=if plain {mgr.spawn(Default::default()).unwrap()}else{
-            let origin=tmp.path().join("origin");init_git_repo(&origin);spawn_git_ws(&mgr,&origin,None)
+fn review_deletion_only_history_survives_in_plain_and_git_snapshots() {
+    for plain in [true, false] {
+        let (tmp, _, mgr) = setup();
+        let w = if plain {
+            mgr.spawn(Default::default()).unwrap()
+        } else {
+            let origin = tmp.path().join("origin");
+            init_git_repo(&origin);
+            spawn_git_ws(&mgr, &origin, None)
         };
-        let id=&w.workspace.ws_id;
-        let target=mgr.checkpoint(id,None).unwrap().snapshot.snap_id;
-        fs::remove_file(w.paths.work.join(if plain {"STATUS.md"}else{"tracked.txt"})).unwrap();
-        let safe=mgr.rollback(id,&target).unwrap().safety_snapshot_id.unwrap();
-        let check=mgr.workspace_delete_preflight(id).unwrap();
-        assert!(check.risks.iter().any(|r|r.kind=="history_only"&&r.path.contains(&safe)),"plain={plain} {check:?}");
+        let id = &w.workspace.ws_id;
+        let target = mgr.checkpoint(id, None).unwrap().snapshot.snap_id;
+        fs::remove_file(
+            w.paths
+                .work
+                .join(if plain { "STATUS.md" } else { "tracked.txt" }),
+        )
+        .unwrap();
+        let safe = mgr
+            .rollback(id, &target)
+            .unwrap()
+            .safety_snapshot_id
+            .unwrap();
+        let check = mgr.workspace_delete_preflight(id).unwrap();
+        assert!(
+            check
+                .risks
+                .iter()
+                .any(|r| r.kind == "history_only" && r.path.contains(&safe)),
+            "plain={plain} {check:?}"
+        );
     }
 }
 
 #[test]
-fn review_nested_export_does_not_block_removal_unless_it_has_a_local_sibling(){
-    let (tmp,_,mgr)=setup();
-    let w=mgr.spawn(Default::default()).unwrap();
-    let id=&w.workspace.ws_id;
-    let reports=w.paths.artifacts_dir.join("reports");
+fn review_nested_export_does_not_block_removal_unless_it_has_a_local_sibling() {
+    let (tmp, _, mgr) = setup();
+    let w = mgr.spawn(Default::default()).unwrap();
+    let id = &w.workspace.ws_id;
+    let reports = w.paths.artifacts_dir.join("reports");
     fs::create_dir_all(&reports).unwrap();
-    fs::write(reports.join("note"),"done").unwrap();
-    mgr.publish(PublishRequest{ws_id:id.to_owned(),rel_path:"reports/note".into(),title:Some("Note".into()),
-        kind:None,summary:None}).unwrap();
-    let d=mgr.delivery_create(DeliveryCreateRequest{ws_id:id.clone(),title:"release".into(),branch:None,summary:None,
-        commit_message:None,evidence:Vec::new()}).unwrap();
-    let did=&d.delivery.delivery_id;
-    let plan=mgr.apply_delivery_dry_run(DeliveryApplyDryRunRequest{delivery_id:did.clone(),branch:None,
-        target_dir:Some(tmp.path().join("export"))}).unwrap();
-    mgr.apply_delivery_confirm(did,&plan.plan_id.unwrap()).unwrap();
-    let check=mgr.workspace_delete_preflight(id).unwrap();
-    assert!(check.can_delete_directly,"{check:?}");
-    fs::write(reports.join("new"),"another").unwrap();
+    fs::write(reports.join("note"), "done").unwrap();
+    mgr.publish(PublishRequest {
+        ws_id: id.to_owned(),
+        rel_path: "reports/note".into(),
+        title: Some("Note".into()),
+        kind: None,
+        summary: None,
+    })
+    .unwrap();
+    let d = mgr
+        .delivery_create(DeliveryCreateRequest {
+            ws_id: id.clone(),
+            title: "release".into(),
+            branch: None,
+            summary: None,
+            commit_message: None,
+            evidence: Vec::new(),
+        })
+        .unwrap();
+    let did = &d.delivery.delivery_id;
+    let plan = mgr
+        .apply_delivery_dry_run(DeliveryApplyDryRunRequest {
+            delivery_id: did.clone(),
+            branch: None,
+            target_dir: Some(tmp.path().join("export")),
+        })
+        .unwrap();
+    mgr.apply_delivery_confirm(did, &plan.plan_id.unwrap())
+        .unwrap();
+    let check = mgr.workspace_delete_preflight(id).unwrap();
+    assert!(check.can_delete_directly, "{check:?}");
+    fs::write(reports.join("new"), "another").unwrap();
     assert!(mgr.workspace_delete_preflight(id).unwrap().requires_force);
 }
 
 #[test]
-fn review_only_exact_independent_dirty_delivery_covers_a_historical_draft(){
-    for extra_index in [false,true] {
-        let (tmp,_,mgr)=setup();
-        let origin=tmp.path().join("external");
+fn review_only_exact_independent_dirty_delivery_covers_a_historical_draft() {
+    for extra_index in [false, true] {
+        let (tmp, _, mgr) = setup();
+        let origin = tmp.path().join("external");
         init_git_repo(&origin);
-        let w=spawn_git_ws(&mgr,&origin,None);
-        let id=&w.workspace.ws_id;
-        let work=&w.paths.work;
-        let file=work.join("tracked.txt");
-        if extra_index{
-            fs::write(&file,b"intermediate").unwrap();
-            git(work,&["add","tracked.txt"]);
+        let w = spawn_git_ws(&mgr, &origin, None);
+        let id = &w.workspace.ws_id;
+        let work = &w.paths.work;
+        let file = work.join("tracked.txt");
+        if extra_index {
+            fs::write(&file, b"intermediate").unwrap();
+            git(work, &["add", "tracked.txt"]);
         }
-        fs::write(&file,b"frozen draft").unwrap();
-        let d=mgr.delivery_create(DeliveryCreateRequest{
-            ws_id:id.clone(),title:"verified".into(),summary:None,branch:None,evidence:vec![],commit_message:None
-        }).unwrap();
-        let did=&d.delivery.delivery_id;
-        let plan=mgr.apply_delivery_dry_run(DeliveryApplyDryRunRequest{delivery_id:did.clone(),
-            branch:Some("independent".into()),target_dir:None}).unwrap();
-        mgr.apply_delivery_confirm(did,&plan.plan_id.unwrap()).unwrap();
-        git(work,&["restore","--source=HEAD","--staged","--worktree","tracked.txt"]);
-        let check=mgr.workspace_delete_preflight(id).unwrap();
-        assert_eq!(check.can_delete_directly,!extra_index,"{check:?}");
-        git(&origin,&["branch","-D","independent"]);
+        fs::write(&file, b"frozen draft").unwrap();
+        let d = mgr
+            .delivery_create(DeliveryCreateRequest {
+                ws_id: id.clone(),
+                title: "verified".into(),
+                summary: None,
+                branch: None,
+                evidence: vec![],
+                commit_message: None,
+            })
+            .unwrap();
+        let did = &d.delivery.delivery_id;
+        let plan = mgr
+            .apply_delivery_dry_run(DeliveryApplyDryRunRequest {
+                delivery_id: did.clone(),
+                branch: Some("independent".into()),
+                target_dir: None,
+            })
+            .unwrap();
+        mgr.apply_delivery_confirm(did, &plan.plan_id.unwrap())
+            .unwrap();
+        git(
+            work,
+            &[
+                "restore",
+                "--source=HEAD",
+                "--staged",
+                "--worktree",
+                "tracked.txt",
+            ],
+        );
+        let check = mgr.workspace_delete_preflight(id).unwrap();
+        assert_eq!(check.can_delete_directly, !extra_index, "{check:?}");
+        git(&origin, &["branch", "-D", "independent"]);
         assert!(mgr.workspace_delete_preflight(id).unwrap().requires_force);
     }
 }
 
 #[test]
 fn second_review_plain_sources_remain_real_including_original_scaffold_names() {
-    for file in ["STATUS.md","draft"] {
-        let (tmp,_,mgr)=setup();
-        let source=tmp.path().join("input");
+    for file in ["STATUS.md", "draft"] {
+        let (tmp, _, mgr) = setup();
+        let source = tmp.path().join("input");
         fs::create_dir(&source).unwrap();
-        let path=source.join(file);
-        fs::write(&path,"only").unwrap();
-        let w=mgr.spawn(SpawnRequest{source:SpawnSource::Dir{source_dir:source},..Default::default()}).unwrap();
-        let id=&w.workspace.ws_id;
-        let snap=mgr.checkpoint(id,None).unwrap().snapshot.snap_id;
-        let child=mgr.fork(&snap,None,Default::default()).unwrap();
-        let ok=mgr.workspace_delete_preflight(id).unwrap();
-        assert!(ok.can_delete_directly,"{ok:?}");
-        fs::write(path,"lost").unwrap();
-        let check=mgr.workspace_delete_preflight(id).unwrap();
-        assert!(check.risks.iter().any(|r|r.kind=="source_changed" && r.path==file));
-        assert_eq!(mgr.workspace_delete_checked(id,true,Some(&ok.confirmation)).unwrap_err().error_code(),"DELETE_PREFLIGHT_STALE");
-        assert!(mgr.workspace_delete(&child.workspace.ws_id,false).is_err());
-        assert_eq!(fs::read(w.paths.work.join(file)).unwrap(),b"only");
+        let path = source.join(file);
+        fs::write(&path, "only").unwrap();
+        let w = mgr
+            .spawn(SpawnRequest {
+                source: SpawnSource::Dir { source_dir: source },
+                ..Default::default()
+            })
+            .unwrap();
+        let id = &w.workspace.ws_id;
+        let snap = mgr.checkpoint(id, None).unwrap().snapshot.snap_id;
+        let child = mgr.fork(&snap, None, Default::default()).unwrap();
+        let ok = mgr.workspace_delete_preflight(id).unwrap();
+        assert!(ok.can_delete_directly, "{ok:?}");
+        fs::write(path, "lost").unwrap();
+        let check = mgr.workspace_delete_preflight(id).unwrap();
+        assert!(
+            check
+                .risks
+                .iter()
+                .any(|r| r.kind == "source_changed" && r.path == file)
+        );
+        assert_eq!(
+            mgr.workspace_delete_checked(id, true, Some(&ok.confirmation))
+                .unwrap_err()
+                .error_code(),
+            "DELETE_PREFLIGHT_STALE"
+        );
+        assert!(mgr.workspace_delete(&child.workspace.ws_id, false).is_err());
+        assert_eq!(fs::read(w.paths.work.join(file)).unwrap(), b"only");
     }
 }
 
 #[test]
 fn second_review_pending_single_delete_blocks_another_attempt_and_preserves_both_trees() {
-    let (_tmp,home,mgr)=setup();
-    let w=mgr.spawn(Default::default()).unwrap();
-    let id=&w.workspace.ws_id;
-    let op=format!("del-ws-{id}-old");
-    let q=home.quarantine_dir().join(&op);
-    let mut intent=JournalEntry::new(JournalOp::DeleteWorkspace,&op);
-    intent.db_row_id=Some(id.clone());
-    intent.target_path=Some(w.paths.root.clone());
-    intent.quarantine_path=Some(q.clone());
-    intent.original_tree=mgr.workspace_delete_preflight(id).unwrap().seal;
-    intent.phase=JournalPhase::Prepared;
+    let (_tmp, home, mgr) = setup();
+    let w = mgr.spawn(Default::default()).unwrap();
+    let id = &w.workspace.ws_id;
+    let op = format!("del-ws-{id}-old");
+    let q = home.quarantine_dir().join(&op);
+    let mut intent = JournalEntry::new(JournalOp::DeleteWorkspace, &op);
+    intent.db_row_id = Some(id.clone());
+    intent.target_path = Some(w.paths.root.clone());
+    intent.quarantine_path = Some(q.clone());
+    intent.original_tree = mgr.workspace_delete_preflight(id).unwrap().seal;
+    intent.phase = JournalPhase::Prepared;
     mgr.store.journals().unwrap().write(&mut intent).unwrap();
-    fs::rename(&w.paths.root,&q).unwrap();
-    fs::write(q.join("work/late"),b"late").unwrap();
+    fs::rename(&w.paths.root, &q).unwrap();
+    fs::write(q.join("work/late"), b"late").unwrap();
     fs::create_dir_all(&w.paths.work).unwrap();
-    fs::write(w.paths.work.join("replacement"),b"future").unwrap();
+    fs::write(w.paths.work.join("replacement"), b"future").unwrap();
     drop(mgr);
-    let mgr=WorkspaceManager::open(home.clone()).unwrap();
-    assert_eq!(mgr.workspace_delete_preflight(id).unwrap_err().error_code(),"WORKSPACE_DELETE_PENDING");
-    assert_eq!(mgr.workspace_delete(id,true).unwrap_err().error_code(),"WORKSPACE_DELETE_PENDING");
-    assert_eq!(mgr.checkpoint(id,None).unwrap_err().error_code(),"WORKSPACE_DELETE_PENDING");
+    let mgr = WorkspaceManager::open(home.clone()).unwrap();
+    assert_eq!(
+        mgr.workspace_delete_preflight(id).unwrap_err().error_code(),
+        "WORKSPACE_DELETE_PENDING"
+    );
+    assert_eq!(
+        mgr.workspace_delete(id, true).unwrap_err().error_code(),
+        "WORKSPACE_DELETE_PENDING"
+    );
+    assert_eq!(
+        mgr.checkpoint(id, None).unwrap_err().error_code(),
+        "WORKSPACE_DELETE_PENDING"
+    );
     for _ in 0..2 {
         assert!(!mgr.store.repair().unwrap().errors.is_empty());
-        assert_eq!(fs::read(q.join("work/late")).unwrap(),b"late");
-        assert_eq!(fs::read(w.paths.work.join("replacement")).unwrap(),b"future");
+        assert_eq!(fs::read(q.join("work/late")).unwrap(), b"late");
+        assert_eq!(
+            fs::read(w.paths.work.join("replacement")).unwrap(),
+            b"future"
+        );
     }
-    fs::rename(w.paths.root,home.root().join("retained")).unwrap();
-    assert_eq!(mgr.store.repair().unwrap().restored,1);
-    assert_eq!(fs::read(w.paths.work.join("late")).unwrap(),b"late");
+    fs::rename(w.paths.root, home.root().join("retained")).unwrap();
+    assert_eq!(mgr.store.repair().unwrap().restored, 1);
+    assert_eq!(fs::read(w.paths.work.join("late")).unwrap(), b"late");
 }
 
 #[test]
 fn second_review_external_export_and_branch_must_survive_staging() {
-    for export in [false,true] {
-        let (tmp,_,mgr)=setup();
-        let p=mgr.project_create(CreateProjectRequest{name:"Evidence".into(),root_path:None,description:None,create_default_workspace:false}).unwrap().project.project_id;
-        let origin=tmp.path().join("repo");
+    for export in [false, true] {
+        let (tmp, _, mgr) = setup();
+        let p = mgr
+            .project_create(CreateProjectRequest {
+                name: "Evidence".into(),
+                root_path: None,
+                description: None,
+                create_default_workspace: false,
+            })
+            .unwrap()
+            .project
+            .project_id;
+        let origin = tmp.path().join("repo");
         init_git_repo(&origin);
-        let w=spawn_git_ws(&mgr,&origin,Some(p.clone()));
-        let id=&w.workspace.ws_id;
-        let target=tmp.path().join("out");
+        let w = spawn_git_ws(&mgr, &origin, Some(p.clone()));
+        let id = &w.workspace.ws_id;
+        let target = tmp.path().join("out");
         if export {
-            fs::write(w.paths.outputs.join("report"),"data").unwrap();
-            mgr.publish(PublishRequest{ws_id:id.clone(),rel_path:"report".into(),title:Some("Title".into()),kind:None,summary:None}).unwrap();
-        }else{
-            git(&w.paths.work,&["commit","--allow-empty","-m","private"]);
-            fs::write(w.paths.work.join("tracked.txt"),b"new").unwrap();
-            git(&w.paths.work,&["commit","-am","new"]);
+            fs::write(w.paths.outputs.join("report"), "data").unwrap();
+            mgr.publish(PublishRequest {
+                ws_id: id.clone(),
+                rel_path: "report".into(),
+                title: Some("Title".into()),
+                kind: None,
+                summary: None,
+            })
+            .unwrap();
+        } else {
+            git(&w.paths.work, &["commit", "--allow-empty", "-m", "private"]);
+            fs::write(w.paths.work.join("tracked.txt"), b"new").unwrap();
+            git(&w.paths.work, &["commit", "-am", "new"]);
         }
-        let d=mgr.delivery_create(DeliveryCreateRequest{ws_id:id.clone(),title:"release".into(),branch:None,summary:None,
-            commit_message:None,evidence:Vec::new()}).unwrap();
-        let did=&d.delivery.delivery_id;
-        let plan=mgr.apply_delivery_dry_run(DeliveryApplyDryRunRequest{delivery_id:did.clone(),
-            branch:(!export).then(||"outside".into()),target_dir:export.then(||target.clone())}).unwrap();
-        mgr.apply_delivery_confirm(did,&plan.plan_id.unwrap()).unwrap();
-        let preview=mgr.project_delete_preflight(&p).unwrap();
-        assert!(preview.can_delete_directly,"{preview:?}");
-        let result=mgr.execute_project_deletion(&p,true,false,Some(&preview.confirmation),|phase,_|{
-            if phase=="before-commit" {
-                if export {fs::rename(&target,tmp.path().join("moved")).unwrap();}
-                else {git(&origin,&["branch","-D","outside"]);}
-            }
-            Ok(())
-        });
-        assert_eq!(result.unwrap_err().error_code(),"PROJECT_DELETE_RESTORED");
+        let d = mgr
+            .delivery_create(DeliveryCreateRequest {
+                ws_id: id.clone(),
+                title: "release".into(),
+                branch: None,
+                summary: None,
+                commit_message: None,
+                evidence: Vec::new(),
+            })
+            .unwrap();
+        let did = &d.delivery.delivery_id;
+        let plan = mgr
+            .apply_delivery_dry_run(DeliveryApplyDryRunRequest {
+                delivery_id: did.clone(),
+                branch: (!export).then(|| "outside".into()),
+                target_dir: export.then(|| target.clone()),
+            })
+            .unwrap();
+        mgr.apply_delivery_confirm(did, &plan.plan_id.unwrap())
+            .unwrap();
+        let preview = mgr.project_delete_preflight(&p).unwrap();
+        assert!(preview.can_delete_directly, "{preview:?}");
+        let result = mgr.execute_project_deletion(
+            &p,
+            true,
+            false,
+            Some(&preview.confirmation),
+            |phase, _| {
+                if phase == "before-commit" {
+                    if export {
+                        fs::rename(&target, tmp.path().join("moved")).unwrap();
+                    } else {
+                        git(&origin, &["branch", "-D", "outside"]);
+                    }
+                }
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap_err().error_code(), "PROJECT_DELETE_RESTORED");
         assert!(w.paths.work.is_dir());
         assert!(mgr.project_delete_preflight(&p).unwrap().requires_force);
     }
 }
 
 #[test]
-fn second_review_local_git_notes_in_a_protection_point_are_preserved(){
-    let (tmp,_,mgr)=setup();
-    let origin=tmp.path().join("git");
+fn second_review_local_git_notes_in_a_protection_point_are_preserved() {
+    let (tmp, _, mgr) = setup();
+    let origin = tmp.path().join("git");
     init_git_repo(&origin);
-    let w=spawn_git_ws(&mgr,&origin,None);
-    let id=&w.workspace.ws_id;
-    let before=mgr.checkpoint(id,None).unwrap().snapshot.snap_id;
-    let script=w.paths.work.join(".git/hooks/local-notes.txt");
-    fs::write(&script,b"only here").unwrap();
-    let pre=mgr.workspace_delete_preflight(id).unwrap();
-    assert!(pre.risks.iter().any(|r|r.kind=="git_local_file" && r.path.ends_with("local-notes.txt")));
-    let safety=mgr.rollback(id,&before).unwrap().safety_snapshot_id.unwrap();
-    let check=mgr.workspace_delete_preflight(id).unwrap();
-    assert!(check.risks.iter().any(|r|r.kind=="history_only"&&r.path.contains(&safety)));
-    assert!(mgr.workspace_delete(id,false).is_err());
+    let w = spawn_git_ws(&mgr, &origin, None);
+    let id = &w.workspace.ws_id;
+    let before = mgr.checkpoint(id, None).unwrap().snapshot.snap_id;
+    let script = w.paths.work.join(".git/hooks/local-notes.txt");
+    fs::write(&script, b"only here").unwrap();
+    let pre = mgr.workspace_delete_preflight(id).unwrap();
+    assert!(
+        pre.risks
+            .iter()
+            .any(|r| r.kind == "git_local_file" && r.path.ends_with("local-notes.txt"))
+    );
+    let safety = mgr
+        .rollback(id, &before)
+        .unwrap()
+        .safety_snapshot_id
+        .unwrap();
+    let check = mgr.workspace_delete_preflight(id).unwrap();
+    assert!(
+        check
+            .risks
+            .iter()
+            .any(|r| r.kind == "history_only" && r.path.contains(&safety))
+    );
+    assert!(mgr.workspace_delete(id, false).is_err());
 }
 
 #[test]
-fn local_git_configuration_and_description_do_not_disappear_with_a_clean_checkout(){
-    let (tmp,_,mgr)=setup();
-    let origin=tmp.path().join("source");
+fn local_git_configuration_and_description_do_not_disappear_with_a_clean_checkout() {
+    let (tmp, _, mgr) = setup();
+    let origin = tmp.path().join("source");
     init_git_repo(&origin);
-    let w=spawn_git_ws(&mgr,&origin,None);
-    let id=&w.workspace.ws_id;
-    let target=mgr.checkpoint(id,None).unwrap().snapshot.snap_id;
-    git(&w.paths.work,&["config","--local","branch.main.description","local design notes"]);
-    let check=mgr.workspace_delete_preflight(id).unwrap();
-    assert!(check.risks.iter().any(|r|r.path==".git/config"));
-    assert!(!serde_json::to_string(&check).unwrap().contains("local design notes"));
-    let safety=mgr.rollback(id,&target).unwrap().safety_snapshot_id.unwrap();
-    assert!(mgr.workspace_delete_preflight(id).unwrap().risks.iter()
-        .any(|r|r.kind=="history_only"&&r.path.contains(&safety)));
+    let w = spawn_git_ws(&mgr, &origin, None);
+    let id = &w.workspace.ws_id;
+    let target = mgr.checkpoint(id, None).unwrap().snapshot.snap_id;
+    git(
+        &w.paths.work,
+        &[
+            "config",
+            "--local",
+            "branch.main.description",
+            "local design notes",
+        ],
+    );
+    let check = mgr.workspace_delete_preflight(id).unwrap();
+    assert!(check.risks.iter().any(|r| r.path == ".git/config"));
+    assert!(
+        !serde_json::to_string(&check)
+            .unwrap()
+            .contains("local design notes")
+    );
+    let safety = mgr
+        .rollback(id, &target)
+        .unwrap()
+        .safety_snapshot_id
+        .unwrap();
+    assert!(
+        mgr.workspace_delete_preflight(id)
+            .unwrap()
+            .risks
+            .iter()
+            .any(|r| r.kind == "history_only" && r.path.contains(&safety))
+    );
 }
 
 #[test]
-fn temporarily_inaccessible_quarantine_keeps_a_pending_delete_recoverable(){
-    let (_tmp,home,mgr)=setup();
-    let w=mgr.spawn(Default::default()).unwrap();
-    let id=&w.workspace.ws_id;
-    let q=home.quarantine_dir().join("del-ws-moved");
-    let mut j=JournalEntry::new(JournalOp::DeleteWorkspace,"del-ws-moved");
-    j.phase=JournalPhase::Prepared;
-    j.db_row_id=Some(id.clone());
-    j.target_path=Some(w.paths.root.clone());
-    j.quarantine_path=Some(q.clone());
+fn temporarily_inaccessible_quarantine_keeps_a_pending_delete_recoverable() {
+    let (_tmp, home, mgr) = setup();
+    let w = mgr.spawn(Default::default()).unwrap();
+    let id = &w.workspace.ws_id;
+    let q = home.quarantine_dir().join("del-ws-moved");
+    let mut j = JournalEntry::new(JournalOp::DeleteWorkspace, "del-ws-moved");
+    j.phase = JournalPhase::Prepared;
+    j.db_row_id = Some(id.clone());
+    j.target_path = Some(w.paths.root.clone());
+    j.quarantine_path = Some(q.clone());
     j.pin_original(&w.paths.root).unwrap();
-    let store=mgr.store.journals().unwrap();
+    let store = mgr.store.journals().unwrap();
     store.write(&mut j).unwrap();
-    fs::rename(&w.paths.root,&q).unwrap();
-    fs::set_permissions(home.quarantine_dir(),fs::Permissions::from_mode(0o000)).unwrap();
-    let result=mgr.store.repair();
-    fs::set_permissions(home.quarantine_dir(),fs::Permissions::from_mode(0o700)).unwrap();
+    fs::rename(&w.paths.root, &q).unwrap();
+    fs::set_permissions(home.quarantine_dir(), fs::Permissions::from_mode(0o000)).unwrap();
+    let result = mgr.store.repair();
+    fs::set_permissions(home.quarantine_dir(), fs::Permissions::from_mode(0o700)).unwrap();
     assert!(!result.unwrap().errors.is_empty());
-    assert_eq!(store.read(&j.op_id).unwrap().unwrap().phase,JournalPhase::Prepared);
-    assert_eq!(mgr.store.repair().unwrap().restored,1);
+    assert_eq!(
+        store.read(&j.op_id).unwrap().unwrap().phase,
+        JournalPhase::Prepared
+    );
+    assert_eq!(mgr.store.repair().unwrap().restored, 1);
     assert!(w.paths.work.is_dir());
-    assert_eq!(mgr.store.repair().unwrap().restored,0);
+    assert_eq!(mgr.store.repair().unwrap().restored, 0);
 }
 
 #[test]
-fn sidecar_cleanup_does_not_claim_success_on_permission_failures(){
-    let (_tmp,home,mgr)=setup();
-    let w=mgr.spawn(Default::default()).unwrap();
-    let id=&w.workspace.ws_id;
-    let view=home.views_dir().join(format!("{id}-code"));
+fn sidecar_cleanup_does_not_claim_success_on_permission_failures() {
+    let (_tmp, home, mgr) = setup();
+    let w = mgr.spawn(Default::default()).unwrap();
+    let id = &w.workspace.ws_id;
+    let view = home.views_dir().join(format!("{id}-code"));
     fs::create_dir(&view).unwrap();
-    fs::set_permissions(home.views_dir(),fs::Permissions::from_mode(0o500)).unwrap();
-    let removed=mgr.workspace_delete(id,false);
-    let attempted=mgr.store.repair();
-    fs::set_permissions(home.views_dir(),fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(removed.unwrap_err().error_code(),"WORKSPACE_DELETE_COMMITTED");
+    fs::set_permissions(home.views_dir(), fs::Permissions::from_mode(0o500)).unwrap();
+    let removed = mgr.workspace_delete(id, false);
+    let attempted = mgr.store.repair();
+    fs::set_permissions(home.views_dir(), fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        removed.unwrap_err().error_code(),
+        "WORKSPACE_DELETE_COMMITTED"
+    );
     assert!(!attempted.unwrap().errors.is_empty());
     assert!(view.exists());
-    assert_eq!(mgr.store.repair().unwrap().completed,1);
+    assert_eq!(mgr.store.repair().unwrap().completed, 1);
     assert!(!view.exists());
-    assert_eq!(mgr.store.repair().unwrap().completed,0);
+    assert_eq!(mgr.store.repair().unwrap().completed, 0);
 }

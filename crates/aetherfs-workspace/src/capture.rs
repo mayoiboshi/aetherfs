@@ -233,20 +233,20 @@ impl WorkspaceManager {
     fn scan_entries(
         &self, work: &Path, outputs: &Path, mut pending: Option<&mut HashMap<String, BlobRecord>>, env_mounts: &[EnvMount], skip_scratch: bool,
     ) -> Result<Vec<SnapshotEntry>, WorkspaceError> {
-        aetherfs_cas::scan_tree(work,outputs,skip_scratch,refuse,|full,e,git|{
+        aetherfs_cas::scan_tree(work, outputs, skip_scratch, refuse, |full, e, git| {
             Ok(if let Some(rows) = pending.as_deref_mut() {
-                        let env_ref = if e.scope == "work" && !git {
-                            self.match_env_ref(full, &e.rel_path, e.mode, e.size_bytes, env_mounts)?
-                        } else {
-                            None
-                        };
-                        match env_ref {
-                            Some(r) => r,
-                            None => self.store.stage_snapshot_file(full, rows)?,
-                        }
-                    } else {
-                        hash_file(full)?
-                    })
+                let env_ref = if e.scope == "work" && !git {
+                    self.match_env_ref(full, &e.rel_path, e.mode, e.size_bytes, env_mounts)?
+                } else {
+                    None
+                };
+                match env_ref {
+                    Some(r) => r,
+                    None => self.store.stage_snapshot_file(full, rows)?,
+                }
+            } else {
+                hash_file(full)?
+            })
         })
     }
 

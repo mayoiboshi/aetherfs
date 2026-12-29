@@ -234,7 +234,11 @@ impl CasStore {
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if name == ".metadata_never_index" || name.ends_with(".uncommitted") || name.starts_with("del-ws-") || name.starts_with("del-project-") {
+            if name == ".metadata_never_index"
+                || name.ends_with(".uncommitted")
+                || name.starts_with("del-ws-")
+                || name.starts_with("del-project-")
+            {
                 continue;
             }
             if !active_q_refs.contains(&q) {

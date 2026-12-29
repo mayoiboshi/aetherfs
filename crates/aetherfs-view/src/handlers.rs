@@ -475,11 +475,13 @@ pub(crate) async fn spawn_workspace(
         } else if let Some(raw_path) = source_path_raw {
             let path = expand_tilde(raw_path);
             match fs::metadata(&path) {
-                Ok(m) if m.is_dir()=>(),
-                Ok(_)=>return Err(error_response(StatusCode::BAD_REQUEST,"SOURCE_NOT_DIRECTORY","Select a folder")),
-                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>
-                    return Err(error_response(StatusCode::BAD_REQUEST,"SOURCE_NOT_FOUND","Source folder does not exist")),
-                Err(_)=>return Err(error_response(StatusCode::BAD_REQUEST,"SOURCE_UNREADABLE","Unable to read source folder")),
+                Ok(m) if m.is_dir() => (),
+                Ok(_) => return Err(error_response(StatusCode::BAD_REQUEST,
+                    "SOURCE_NOT_DIRECTORY", "Select a folder")),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(error_response(
+                    StatusCode::BAD_REQUEST, "SOURCE_NOT_FOUND", "Source folder does not exist")),
+                Err(_) => return Err(error_response(StatusCode::BAD_REQUEST,
+                    "SOURCE_UNREADABLE", "Unable to read source folder")),
             }
             if rev.is_some() || is_git_mode {
                 SpawnSource::Git { repo_path: path, rev }
@@ -965,33 +967,66 @@ pub(crate) struct BatchesQuery {
     pending: bool,
 }
 
-pub(crate) async fn project_deletions(State(home): State<AetherHome>,Query(q):Query<BatchesQuery>)
-    -> Result<Json<Value>, Response> {
+pub(crate) async fn project_deletions(
+    State(home): State<AetherHome>,
+    Query(q): Query<BatchesQuery>,
+) -> Result<Json<Value>, Response> {
     tokio::task::spawn_blocking(move || {
-        let mgr=WorkspaceManager::open(home).map_err(workspace_error_response)?;
-        let batches=mgr.store().db().project_deletions(q.id.as_deref(),q.pending)
-            .map_err(|e|view_error_response(ViewError::Cas(e)))?;
+        let mgr = WorkspaceManager::open(home).map_err(workspace_error_response)?;
+        let batches = mgr
+            .store()
+            .db()
+            .project_deletions(q.id.as_deref(), q.pending)
+            .map_err(|e| view_error_response(ViewError::Cas(e)))?;
         Ok(Json(json!({"batches":batches})))
-    }).await.map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
+    })
+    .await
+    .map_err(|e| {
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "JOIN_ERROR",
+            e.to_string(),
+        )
+    })?
 }
 
 pub(crate) async fn project_delete_preflight(
-    State(home): State<AetherHome>, AxumPath(id): AxumPath<String>, Query(query): Query<DeleteProjectQuery>,
+    State(home): State<AetherHome>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<DeleteProjectQuery>,
 ) -> Result<Json<Value>, Response> {
     tokio::task::spawn_blocking(move || {
-        let mgr=WorkspaceManager::open(home).map_err(workspace_error_response)?;
-        if query.delete_workspaces.is_some() && !query_flag_enabled(query.delete_workspaces.as_deref()) {
-            let detail=mgr.grouping_preflight(&id).map_err(workspace_error_response)?;
-            let children:Vec<_>=detail.workspaces.iter().map(|w|json!({"ws_id":w.ws_id,"name":w.name})).collect();
+        let mgr = WorkspaceManager::open(home).map_err(workspace_error_response)?;
+        if query.delete_workspaces.is_some()
+            && !query_flag_enabled(query.delete_workspaces.as_deref())
+        {
+            let detail = mgr
+                .grouping_preflight(&id)
+                .map_err(workspace_error_response)?;
+            let children: Vec<_> = detail
+                .workspaces
+                .iter()
+                .map(|w| json!({"ws_id":w.ws_id,"name":w.name}))
+                .collect();
             return Ok(Json(json!({
                 "delete_workspaces":false,"project_id":id,"name":detail.project.name,
                 "workspaces":children,"repositories":detail.repos,"asset_count":detail.assets.len(),
                 "can_delete_directly":detail.assets.is_empty(),"requires_force":false,"busy":false
             })));
         }
-        let preflight=mgr.project_delete_preflight(&id).map_err(workspace_error_response)?;
+        let preflight = mgr
+            .project_delete_preflight(&id)
+            .map_err(workspace_error_response)?;
         Ok(Json(json!(preflight)))
-    }).await.map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
+    })
+    .await
+    .map_err(|e| {
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "JOIN_ERROR",
+            e.to_string(),
+        )
+    })?
 }
 
 pub(crate) async fn delete_project(
@@ -1586,35 +1621,70 @@ async fn parse_optional_body<T: serde::de::DeserializeOwned>(req: Request) -> Re
 }
 
 pub(crate) async fn rollback_history(
-    State(home): State<AetherHome>, AxumPath(id): AxumPath<String>,
+    State(home): State<AetherHome>,
+    AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, Response> {
     tokio::task::spawn_blocking(move || {
-        let mgr=WorkspaceManager::open(home).map_err(|e| workspace_error_response(e.into()))?;
-        let entries=mgr.rollback_history(&id).map_err(workspace_error_response)?;
+        let mgr = WorkspaceManager::open(home).map_err(|e| workspace_error_response(e.into()))?;
+        let entries = mgr
+            .rollback_history(&id)
+            .map_err(workspace_error_response)?;
         Ok(Json(json!({"ws_id":id,"rollbacks":entries})))
-    }).await.map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
+    })
+    .await
+    .map_err(|e| {
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "JOIN_ERROR",
+            e.to_string(),
+        )
+    })?
 }
 
 pub(crate) async fn rollback_preview(
-    State(home): State<AetherHome>, AxumPath((id, snap)): AxumPath<(String,String)>,
+    State(home): State<AetherHome>,
+    AxumPath((id, snap)): AxumPath<(String, String)>,
 ) -> Result<Json<aetherfs_workspace::RollbackPreview>, Response> {
     tokio::task::spawn_blocking(move || {
-        let mgr=WorkspaceManager::open(home).map_err(|e| workspace_error_response(e.into()))?;
-        mgr.rollback_preview(&id,&snap).map(Json).map_err(workspace_error_response)
-    }).await.map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
+        let mgr = WorkspaceManager::open(home).map_err(|e| workspace_error_response(e.into()))?;
+        mgr.rollback_preview(&id, &snap)
+            .map(Json)
+            .map_err(workspace_error_response)
+    })
+    .await
+    .map_err(|e| {
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "JOIN_ERROR",
+            e.to_string(),
+        )
+    })?
 }
 
 #[derive(Deserialize)]
-pub(crate) struct RollbackBody { confirmation: String }
+pub(crate) struct RollbackBody {
+    confirmation: String,
+}
 
 pub(crate) async fn rollback_confirm(
-    State(home): State<AetherHome>, AxumPath((id, snap)): AxumPath<(String,String)>,
+    State(home): State<AetherHome>,
+    AxumPath((id, snap)): AxumPath<(String, String)>,
     Json(body): Json<RollbackBody>,
 ) -> Result<Json<aetherfs_workspace::RollbackResult>, Response> {
     tokio::task::spawn_blocking(move || {
-        let mgr=WorkspaceManager::open(home).map_err(|e| workspace_error_response(e.into()))?;
-        mgr.rollback_checked(&id,&snap,Some(&body.confirmation)).map(Json).map_err(workspace_error_response)
-    }).await.map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
+        let mgr = WorkspaceManager::open(home).map_err(|e| workspace_error_response(e.into()))?;
+        mgr.rollback_checked(&id, &snap, Some(&body.confirmation))
+            .map(Json)
+            .map_err(workspace_error_response)
+    })
+    .await
+    .map_err(|e| {
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "JOIN_ERROR",
+            e.to_string(),
+        )
+    })?
 }
 
 pub(crate) async fn materialize_snapshot(

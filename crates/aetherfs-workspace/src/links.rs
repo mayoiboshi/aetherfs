@@ -402,13 +402,15 @@ pub fn sync_workspace_link(home: &AetherHome, ws: &WorkspaceRecord) -> Option<Pa
     external.or(internal)
 }
 
-pub(crate) fn deletion_links(home:&AetherHome,ws_id:&str)->Vec<PathBuf>{
-    let root = ws_root(home,ws_id);
-    let mut paths=Vec::new();
+pub(crate) fn deletion_links(home: &AetherHome, ws_id: &str) -> Vec<PathBuf> {
+    let root = ws_root(home, ws_id);
+    let mut paths = Vec::new();
     for dir in std::iter::once(internal_links_dir(home)).chain(external_shortcuts_dir(home)) {
-        if let Ok(entries)=fs::read_dir(dir) {
-            for path in entries.flatten().map(|e|e.path()) {
-                if is_symlink(&path) && symlink_belongs_to_ws(&path,&root){paths.push(path);}
+        if let Ok(entries) = fs::read_dir(dir) {
+            for path in entries.flatten().map(|e| e.path()) {
+                if is_symlink(&path) && symlink_belongs_to_ws(&path, &root) {
+                    paths.push(path);
+                }
             }
         }
     }

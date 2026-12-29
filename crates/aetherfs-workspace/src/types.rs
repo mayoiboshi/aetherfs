@@ -97,7 +97,7 @@ pub struct DeleteWorkspacePreflight {
     #[serde(skip)]
     pub(crate) seal: Option<aetherfs_cas::TreeSeal>,
     #[serde(skip)]
-    pub(crate) copies:crate::delete::Copies,
+    pub(crate) copies: crate::delete::Copies,
     #[serde(default)]
     pub verification_complete: bool,
     #[serde(default)]
@@ -317,7 +317,7 @@ pub struct RollbackResult {
     #[serde(default)]
     pub safety_created: bool,
     #[serde(default)]
-    pub preserved:Option<PathBuf>,
+    pub preserved: Option<PathBuf>,
     pub ws_id: String,
     pub restored_snapshot_id: String,
     pub previous_head_snapshot_id: Option<String>,

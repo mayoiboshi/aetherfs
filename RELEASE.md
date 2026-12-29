@@ -33,6 +33,13 @@ shasum -a 256 -c SHA256SUMS
 - 普通文件保存内容、权限和修改时间。未承诺保留 xattr、ACL、硬链接关系、特殊文件、非 UTF-8 路径或外部 Git 对象库。请勿对数据库、虚拟机镜像等持续写入的数据直接使用。APFS 共享块随写入变化，逻辑字节数和去重对象数不等于实测物理节省。
 - 未验证整机断电、跨卷与大规模长期运行。请勿混用版本或把独立试点目录当成唯一备份。源码构建需要 Rust 1.88 或以上、锁定依赖、Git，验收脚本还需要 Node.js 与 macOS 命令行工具。
 
+## 删除与恢复
+
+- 删除前用 `afs remove --ws <ID> --dry-run --json` 查看本区风险。检查包含来源文件、Git 的分支与暂存栈、配置、忽略项和本区历史。仅有 URL 或内置镜像时，程序无法核实外部仓库，可能保守拒绝。请先验证独立保留的副本。扫描不完整或操作未决时请先处理原因。
+- 项目默认仅解除分组。需要连同工作区删除时，请先使用 `afs project delete <ID> --delete-workspaces --dry-run --json` 核实成员和仓库登记。`afs project deletions --pending --json` 查看尚未完成的批次及每项相对位置。`committed` 代表登记事务的结果，清理仍有可能待续。
+- 历史页可恢复回滚前版本。命令行可通过 `afs rollback --ws <ID> --history --json` 查看保护点、实际提交状态和冲突副本。恢复前停止编辑器与其他写入者。AFS 会复查目录，但无法阻止进程通过早已打开的文件句柄继续写入。
+- `afs repair` 报告未解决的错误时退出 3。若同时使用 `--json-errors`，请检查 `REPAIR_INCOMPLETE` 和报告中的 `errors`。保留提示的冲突路径，先核对内容再重试。
+
 ## 构建与兼容性
 
 `afs --version` 仍提供简短版本号。`afs version --json` 可只读检查版本、提交、源码摘要、运行配置、数据库结构和可升级范围。`--build-only` 跳过数据目录。工作台设置显示同一组信息。源码摘要针对 Cargo 清单、锁文件、各 crate 源码及静态资源。试用包的 `BUILD.json` 记录构建身份，归档校验清单覆盖全部分发文件。复制的源码缺少可核实的提交时以摘要为准。
@@ -58,12 +65,15 @@ export RUSTFLAGS='-D warnings'
 cargo test --release --locked --offline --workspace --no-fail-fast
 cargo build --release --locked --offline
 node tools/verify-rc.mjs target/release/afs
+python3 tools/verify-build.py
 node tools/verify-retention.mjs target/release/afs
 node tools/verify-ui.cjs target/release/afs --protection --alias
 bash tools/verify-space.sh target/release/afs
 bash tools/package-rc.sh /tmp/afs-fresh-release
 node tools/verify-trial.mjs /tmp/afs-fresh-release/AetherFS-2.0.0-rc.2-macos-arm64.tar.gz
 ```
+
+仅检查待打包目录时，可给 `bash tools/package-rc.sh` 的新输出路径追加 `--stage-only`，不会生成归档。`node tools/verify-trial.mjs` 接受试用目录或归档。
 
 完整演练使用 `node tools/verify-rc.mjs target/release/afs /path/to/previous-v2-afs /path/to/repo-a /path/to/repo-b /path/to/repo-c`。旧程序须为 schema 2、3、4 或 5 的原始可执行文件，传 `-` 可略过升级演练。提供三个干净、受信任且独立的本地 Git 仓库。脚本仅读取原目录并在副本中演练，最终核对三个来源的完整文件摘要。
 

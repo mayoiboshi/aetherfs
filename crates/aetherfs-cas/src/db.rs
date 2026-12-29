@@ -500,8 +500,10 @@ impl MetaDb {
     /// A version probe must also work for older/newer metadata, without a migration.
     pub fn probe_version(path: &Path) -> Result<i32, CasError> {
         use rusqlite::OpenFlags;
-        let conn = Connection::open_with_flags(path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
         conn.busy_timeout(Duration::from_secs(2))?;
         Ok(conn.query_row("PRAGMA user_version", [], |row| row.get(0))?)
     }
@@ -723,7 +725,8 @@ impl MetaDb {
             tx.execute_batch(crate::project_deletion::SCHEMA)?;
             tx.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version,name,applied_at)
-                 VALUES (6,'v6_project_deletion_batches',?1)", [now_rfc3339()],
+                 VALUES (6,'v6_project_deletion_batches',?1)",
+                [now_rfc3339()],
             )?;
         }
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
@@ -1197,13 +1200,22 @@ impl MetaDb {
         let old_digest = crate::hash_bytes(old.as_bytes());
         let digest = crate::hash_bytes(new.as_bytes());
         let tx = self.unchecked_transaction()?;
-        tx.execute("INSERT OR IGNORE INTO import_manifests VALUES (?1, ?2)", params![digest, new])?;
-        if tx.execute("UPDATE workspace_baselines SET digest=?1 WHERE ws_id=?2 AND digest=?3",
-            params![digest, id, old_digest])? != 1 {
+        tx.execute(
+            "INSERT OR IGNORE INTO import_manifests VALUES (?1, ?2)",
+            params![digest, new],
+        )?;
+        if tx.execute(
+            "UPDATE workspace_baselines SET digest=?1 WHERE ws_id=?2 AND digest=?3",
+            params![digest, id, old_digest],
+        )? != 1
+        {
             return Err(CasError::InvalidInput("Import baseline changed".into()));
         }
-        tx.execute("DELETE FROM import_manifests WHERE digest=?1 AND NOT EXISTS
-            (SELECT 1 FROM workspace_baselines WHERE digest=?1)", [&old_digest])?;
+        tx.execute(
+            "DELETE FROM import_manifests WHERE digest=?1 AND NOT EXISTS
+            (SELECT 1 FROM workspace_baselines WHERE digest=?1)",
+            [&old_digest],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -1246,13 +1258,16 @@ impl MetaDb {
         let tx = self.unchecked_transaction()?;
         let removed = Self::remove_workspace_rows(&tx, ws_id)?;
         if let Some(op) = op {
-            tx.execute("INSERT INTO deletion_commits VALUES (?1,?2)", [op,ws_id])?;
+            tx.execute("INSERT INTO deletion_commits VALUES (?1,?2)", [op, ws_id])?;
         }
         tx.commit()?;
         Ok(removed)
     }
 
-    pub(crate) fn remove_workspace_rows(tx: &rusqlite::Transaction<'_>, ws_id: &str) -> Result<bool, CasError> {
+    pub(crate) fn remove_workspace_rows(
+        tx: &rusqlite::Transaction<'_>,
+        ws_id: &str,
+    ) -> Result<bool, CasError> {
         tx.execute(
             "DELETE FROM apply_plans WHERE ws_id = ?1 OR delivery_id IN (SELECT delivery_id FROM deliveries WHERE ws_id = ?1)",
             params![ws_id],

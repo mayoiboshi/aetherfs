@@ -173,7 +173,10 @@ fn build_router(home: AetherHome, token: String) -> Router {
             get(handlers::project_detail).delete(handlers::delete_project),
         )
         .route("/project-deletions", get(handlers::project_deletions))
-        .route("/projects/{id}/delete-preflight", get(handlers::project_delete_preflight))
+        .route(
+            "/projects/{id}/delete-preflight",
+            get(handlers::project_delete_preflight),
+        )
         .route("/projects/{id}/repos", post(handlers::project_add_repo))
         .route("/workspaces/{id}/repos", post(handlers::workspace_add_repo))
         .route("/workspaces/{id}/move", post(handlers::move_workspace))
@@ -192,11 +195,22 @@ fn build_router(home: AetherHome, token: String) -> Router {
             "/workspaces/{id}/snapshots/{snap_id}/materialize",
             post(handlers::materialize_snapshot),
         )
-        .route("/workspaces/{id}/rollbacks", get(handlers::rollback_history))
-        .route("/workspaces/{id}/snapshots/{snap_id}/rollback",
-            get(handlers::rollback_preview).post(handlers::rollback_confirm))
-        .route("/workspaces/{id}/apply/preview", post(handlers::apply_preview))
-        .route("/workspaces/{id}/apply/confirm", post(handlers::apply_confirm))
+        .route(
+            "/workspaces/{id}/rollbacks",
+            get(handlers::rollback_history),
+        )
+        .route(
+            "/workspaces/{id}/snapshots/{snap_id}/rollback",
+            get(handlers::rollback_preview).post(handlers::rollback_confirm),
+        )
+        .route(
+            "/workspaces/{id}/apply/preview",
+            post(handlers::apply_preview),
+        )
+        .route(
+            "/workspaces/{id}/apply/confirm",
+            post(handlers::apply_confirm),
+        )
         .route(
             "/workspaces/{id}/artifact-versions",
             get(handlers::artifact_versions),

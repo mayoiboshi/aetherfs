@@ -123,16 +123,25 @@ fn cli_remove_dirty_refusal_force_and_project_delete() {
     let c1_root = PathBuf::from(w_c1["paths"]["root"].as_str().unwrap());
     let c2_root = PathBuf::from(w_c2["paths"]["root"].as_str().unwrap());
 
-    fs::write(c1_root.join("work/local-note"),"draft").unwrap();
-    let detach=afs_json(&home,&["project","delete",&pid2,"--dry-run"]);
+    fs::write(c1_root.join("work/local-note"), "draft").unwrap();
+    let detach = afs_json(&home, &["project", "delete", &pid2, "--dry-run"]);
     assert!(detach.get("confirmation").is_none());
-    assert_eq!(detach["can_delete_directly"],true);
-    assert_eq!(detach["requires_force"],false);
-    assert_eq!(detach["detached_workspaces"].as_array().unwrap().len(),2);
-    let batch=afs_json(&home,&["project","delete",&pid2,"--dry-run","--delete-workspaces"]);
-    assert_eq!(batch["can_delete_directly"],false);
-    assert_eq!(batch["requires_force"],true);
-    assert_eq!(batch["confirmation"].as_str().unwrap().len(),64);
+    assert_eq!(detach["can_delete_directly"], true);
+    assert_eq!(detach["requires_force"], false);
+    assert_eq!(detach["detached_workspaces"].as_array().unwrap().len(), 2);
+    let batch = afs_json(
+        &home,
+        &[
+            "project",
+            "delete",
+            &pid2,
+            "--dry-run",
+            "--delete-workspaces",
+        ],
+    );
+    assert_eq!(batch["can_delete_directly"], false);
+    assert_eq!(batch["requires_force"], true);
+    assert_eq!(batch["confirmation"].as_str().unwrap().len(), 64);
     let casc = afs_json(
         &home,
         &["project", "delete", &pid2, "--delete-workspaces", "--force"],
@@ -146,24 +155,30 @@ fn cli_remove_dirty_refusal_force_and_project_delete() {
 
 #[test]
 fn repair_reports_unresolved_errors_to_people_and_scripts() {
-    let tmp=tempfile::tempdir().unwrap();
-    let home=tmp.path().join("local");
-    afs_json(&home,&["spawn","--name","fixture"]);
-    fs::write(home.join("journals/unfinished.json"),b"{").unwrap();
-    let out=afs(&home,&["repair","--json"]);
-    assert_eq!(out.status.code(),Some(3));
-    let data:Value=serde_json::from_slice(&out.stdout).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("local");
+    afs_json(&home, &["spawn", "--name", "fixture"]);
+    fs::write(home.join("journals/unfinished.json"), b"{").unwrap();
+    let out = afs(&home, &["repair", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let data: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(!data["errors"].as_array().unwrap().is_empty());
-    for args in [vec!["repair","--json-errors"],vec!["repair","--json","--json-errors"]] {
-        let receipt=afs(&home,&args);
-        assert_eq!(receipt.status.code(),Some(3));
-        let body:Value=serde_json::from_slice(&receipt.stdout).unwrap();
-        assert_eq!(body["error"]["code"],"REPAIR_INCOMPLETE");
-        assert_eq!(body["exit_code"],3);
+    for args in [
+        vec!["repair", "--json-errors"],
+        vec!["repair", "--json", "--json-errors"],
+    ] {
+        let receipt = afs(&home, &args);
+        assert_eq!(receipt.status.code(), Some(3));
+        let body: Value = serde_json::from_slice(&receipt.stdout).unwrap();
+        assert_eq!(body["error"]["code"], "REPAIR_INCOMPLETE");
+        assert_eq!(body["exit_code"], 3);
         assert!(!body["errors"].as_array().unwrap().is_empty());
     }
-    let human=afs(&home,&["repair"]);
-    assert_eq!(human.status.code(),Some(3));
-    let human=String::from_utf8_lossy(&human.stdout);
-    assert!(human.contains("Repair incomplete") && human.contains("unfinished.json"),"{human}");
+    let human = afs(&home, &["repair"]);
+    assert_eq!(human.status.code(), Some(3));
+    let human = String::from_utf8_lossy(&human.stdout);
+    assert!(
+        human.contains("Repair incomplete") && human.contains("unfinished.json"),
+        "{human}"
+    );
 }

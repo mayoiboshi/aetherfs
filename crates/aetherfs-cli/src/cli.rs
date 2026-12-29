@@ -271,7 +271,7 @@ pub struct RemoveArgs {
     pub dry_run: bool,
 
     /// Require the exact contents reviewed by --dry-run.
-    #[arg(long, conflicts_with="dry_run", value_name="PREVIEW")]
+    #[arg(long, conflicts_with = "dry_run", value_name = "PREVIEW")]
     pub confirm: Option<String>,
 
     /// Delete even if the workspace has unsaved changes.
@@ -293,7 +293,12 @@ pub struct ProjectDeleteArgs {
     pub dry_run: bool,
 
     /// Require the exact membership and contents reviewed by --dry-run.
-    #[arg(long, requires="delete_workspaces", conflicts_with="dry_run", value_name="PREVIEW")]
+    #[arg(
+        long,
+        requires = "delete_workspaces",
+        conflicts_with = "dry_run",
+        value_name = "PREVIEW"
+    )]
     pub confirm: Option<String>,
 
     /// Delete workspaces even if they have unsaved changes.
@@ -491,7 +496,11 @@ pub struct RollbackArgs {
     #[arg(long, value_name = "ID")]
     pub ws: String,
 
-    #[arg(long = "to", value_name = "SNAP_ID", required_unless_present = "history")]
+    #[arg(
+        long = "to",
+        value_name = "SNAP_ID",
+        required_unless_present = "history"
+    )]
     pub to: Option<String>,
 
     /// Show what will be replaced, without saving or restoring anything.
@@ -499,7 +508,7 @@ pub struct RollbackArgs {
     pub dry_run: bool,
 
     /// Apply only the exact preview previously reviewed.
-    #[arg(long, value_name="PREVIEW", conflicts_with = "history")]
+    #[arg(long, value_name = "PREVIEW", conflicts_with = "history")]
     pub confirm: Option<String>,
 
     /// List rollback receipts and their recovery checkpoints.

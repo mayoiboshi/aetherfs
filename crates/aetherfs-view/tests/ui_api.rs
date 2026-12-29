@@ -1359,9 +1359,17 @@ async fn test_12_stage2_delivery_and_artifact_endpoints() {
     assert_eq!(target["main_commit"], fx.base_commit);
     assert_eq!(target["target_branch"], branch_name);
     assert_eq!(target["branch_status"], "unchanged");
-    assert_eq!(target["origin_path"], json!(fx.origin_path.canonicalize().unwrap()));
-    let retry = bearer_post(srv.addr, &format!("{detail_url}/apply/preview"), &srv.token,
-        &json!({"branch":"second-review"})).await;
+    assert_eq!(
+        target["origin_path"],
+        json!(fx.origin_path.canonicalize().unwrap())
+    );
+    let retry = bearer_post(
+        srv.addr,
+        &format!("{detail_url}/apply/preview"),
+        &srv.token,
+        &json!({"branch":"second-review"}),
+    )
+    .await;
     assert_eq!(retry.json()["confirmable"], true);
     let progress = bearer_get(srv.addr, &list_url, &srv.token).await.json()["deliveries"][0]["progress"].clone();
     assert_eq!(progress["stage"], "applied");
@@ -1376,7 +1384,7 @@ async fn test_12_stage2_delivery_and_artifact_endpoints() {
     let updated = &after["plans"][0]["git_targets"][0];
     assert_eq!(updated["main_status"], "merged");
     assert_eq!(updated["tree_status"], "identical");
-    assert_eq!(updated["candidate_tree"],updated["main_tree"]);
+    assert_eq!(updated["candidate_tree"], updated["main_tree"]);
     assert_eq!(updated["branch_status"], "missing");
     assert_eq!(after["delivery"]["progress"],progress);
     assert_eq!(after["plans"][0]["plan_id"],plan_id);
@@ -1783,15 +1791,26 @@ async fn test_14_delete_workspace_and_project_endpoints() {
     fs::write(child_root.join("work/hello.txt"), b"dirty child change\n").unwrap();
 
     let scope = format!("/api/projects/{pid2}/delete-preflight");
-    let pre = bearer_get(srv.addr,&scope,&srv.token).await.json();
-    assert_eq!(pre["requires_force"],true);
-    assert_eq!(pre["workspaces"][0]["ws_id"],child_ws);
-    assert_eq!(pre["workspaces"][0]["risks"][0]["path"],"hello.txt");
-    fs::write(child_root.join("work/hello.txt"),b"updated after preview\n").unwrap();
-    let stale = bearer_delete(srv.addr,&format!("/api/projects/{pid2}?delete_workspaces=1&force=true&confirm={}",
-        pre["confirmation"].as_str().unwrap()),&srv.token).await;
-    assert_eq!(stale.status,409);
-    assert_eq!(stale.json()["code"],"DELETE_PREFLIGHT_STALE");
+    let pre = bearer_get(srv.addr, &scope, &srv.token).await.json();
+    assert_eq!(pre["requires_force"], true);
+    assert_eq!(pre["workspaces"][0]["ws_id"], child_ws);
+    assert_eq!(pre["workspaces"][0]["risks"][0]["path"], "hello.txt");
+    fs::write(
+        child_root.join("work/hello.txt"),
+        b"updated after preview\n",
+    )
+    .unwrap();
+    let stale = bearer_delete(
+        srv.addr,
+        &format!(
+            "/api/projects/{pid2}?delete_workspaces=1&force=true&confirm={}",
+            pre["confirmation"].as_str().unwrap()
+        ),
+        &srv.token,
+    )
+    .await;
+    assert_eq!(stale.status, 409);
+    assert_eq!(stale.json()["code"], "DELETE_PREFLIGHT_STALE");
     assert!(child_root.is_dir());
 
     let cascade_refused = bearer_delete(
@@ -1819,10 +1838,23 @@ async fn test_14_delete_workspace_and_project_endpoints() {
     assert_eq!(cascade_ok.json()["deleted_workspaces"].as_array().unwrap().len(), 1);
     assert_eq!(cascade_ok.json()["deleted_workspaces"][0], child_ws);
     let batch = cascade_ok.json()["batch"].clone();
-    assert_eq!(batch["status"],"completed");
-    let receipts=bearer_get(srv.addr,&format!("/api/project-deletions?id={}",batch["batch_id"].as_str().unwrap()),&srv.token).await;
-    assert_eq!(receipts.json()["batches"][0],batch);
-    assert_eq!(bearer_get(srv.addr,"/api/project-deletions?pending=true",&srv.token).await.json()["batches"],json!([]));
+    assert_eq!(batch["status"], "completed");
+    let receipts = bearer_get(
+        srv.addr,
+        &format!(
+            "/api/project-deletions?id={}",
+            batch["batch_id"].as_str().unwrap()
+        ),
+        &srv.token,
+    )
+    .await;
+    assert_eq!(receipts.json()["batches"][0], batch);
+    assert_eq!(
+        bearer_get(srv.addr, "/api/project-deletions?pending=true", &srv.token)
+            .await
+            .json()["batches"],
+        json!([])
+    );
     assert!(!child_root.exists());
     assert!(proj_root.join("root-marker.txt").is_file(), "project root_path untouched");
     assert_eq!(git_out(&origin_sub, &["rev-parse", "HEAD"]), origin_sub_head);
@@ -1872,8 +1904,8 @@ async fn test_15_delete_preflight_and_cas_space_fields() {
     assert_eq!(clean["source_untouched"], true);
     assert_eq!(clean["snapshot_count"], 0);
     assert_eq!(clean["will_delete_snapshots"], false);
-    assert_eq!(clean["confirmation"].as_str().unwrap().len(),64);
-    assert_eq!(clean["ignored_file_total"],0);
+    assert_eq!(clean["confirmation"].as_str().unwrap().len(), 64);
+    assert_eq!(clean["ignored_file_total"], 0);
     assert_eq!(clean["will_delete_deliveries"], false);
     assert_eq!(clean["unsaved_file_total"], 0);
     assert!(clean["unsaved_files"].as_array().unwrap().is_empty());
@@ -1884,11 +1916,17 @@ async fn test_15_delete_preflight_and_cas_space_fields() {
     mgr.checkpoint(&clean_id, Some("preflight snap".to_string())).unwrap();
     fs::write(clean_work.join("hello.txt"), b"modified after checkpoint\n").unwrap();
 
-    let stale = bearer_delete(srv.addr,
-        &format!("/api/workspaces/{clean_id}?force=true&confirm={}",clean["confirmation"].as_str().unwrap()),
-        &srv.token).await;
-    assert_eq!(stale.status,409);
-    assert_eq!(stale.json()["code"],"DELETE_PREFLIGHT_STALE");
+    let stale = bearer_delete(
+        srv.addr,
+        &format!(
+            "/api/workspaces/{clean_id}?force=true&confirm={}",
+            clean["confirmation"].as_str().unwrap()
+        ),
+        &srv.token,
+    )
+    .await;
+    assert_eq!(stale.status, 409);
+    assert_eq!(stale.json()["code"], "DELETE_PREFLIGHT_STALE");
     assert!(clean_work.join("draft note.txt").exists());
     let dirty_res = bearer_get(
         srv.addr,
@@ -3508,13 +3546,19 @@ async fn repo_status_separates_frozen_uncommitted_and_cumulative_changes() {
     assert_eq!(row["changed_files"], 2);
     assert_eq!(row["uncommitted_files"], 2);
     // Plans can be confirmed in a different order from their creation.
-    let second = m.apply_delivery_dry_run(DeliveryApplyDryRunRequest{
-        delivery_id:did.clone(),branch:Some("review/second".into()),target_dir:None,
-    }).unwrap();
-    m.apply_delivery_confirm(did,second.plan_id.as_deref().unwrap()).unwrap();
-    m.apply_delivery_confirm(did, preview.plan_id.as_deref().unwrap()).unwrap();
-    git_out(&fx.origin_path,&["branch","-D","review/second"]);
-    let state=status().await;
+    let second = m
+        .apply_delivery_dry_run(DeliveryApplyDryRunRequest {
+            delivery_id: did.clone(),
+            branch: Some("review/second".into()),
+            target_dir: None,
+        })
+        .unwrap();
+    m.apply_delivery_confirm(did, second.plan_id.as_deref().unwrap())
+        .unwrap();
+    m.apply_delivery_confirm(did, preview.plan_id.as_deref().unwrap())
+        .unwrap();
+    git_out(&fx.origin_path, &["branch", "-D", "review/second"]);
+    let state = status().await;
     assert_eq!(state["target_branch"], "review/dirty");
     assert_eq!(state["branch_status"], "unchanged");
     assert_eq!(state["main_status"], "not_merged");

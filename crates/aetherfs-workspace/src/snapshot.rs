@@ -18,9 +18,7 @@ use crate::WorkspaceError;
 use crate::WorkspaceManager;
 use crate::git_util::{now_rfc3339, random_hex, safe_join_rel, validate_component};
 use crate::health::dir_has_external_entries;
-use crate::types::{
-    CheckpointResult, DehydrateResult, SpawnResult,
-};
+use crate::types::{CheckpointResult, DehydrateResult, SpawnResult};
 
 impl WorkspaceManager {
     /// Freeze file contents and independent Git metadata together.
@@ -45,7 +43,11 @@ impl WorkspaceManager {
         &self,
         ws_id: &str,
         message: Option<String>,
-        check: impl FnOnce(&[SnapshotEntry], &[SnapshotEntry], Option<&str>) -> Result<(), WorkspaceError>,
+        check: impl FnOnce(
+            &[SnapshotEntry],
+            &[SnapshotEntry],
+            Option<&str>,
+        ) -> Result<(), WorkspaceError>,
     ) -> Result<CheckpointResult, WorkspaceError> {
         self.capture_checkpoint(ws_id, message, None, check)
     }
@@ -127,7 +129,9 @@ impl WorkspaceManager {
             && parent_hashes.get(&(e.scope.clone(), e.rel_path.clone())) == Some(&e.blob_hash)
         ).count();
 
-        let snap_id = detached_id.map(str::to_owned).unwrap_or_else(|| format!("snap-{}", random_hex(6)));
+        let snap_id = detached_id
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("snap-{}", random_hex(6)));
         for e in entries.iter_mut().chain(&mut git) {
             e.snap_id = snap_id.clone();
         }
@@ -168,9 +172,19 @@ impl WorkspaceManager {
         let tx = db.snapshot_transaction()?;
         let write_start = std::time::Instant::now();
         db.insert_staged_blobs(pending.into_values())?;
-        db.commit_manifest_with_head(tx, &snap_rec, &entries, &git, Some(skip_scratch), owner, detached_id.is_none())?;
+        db.commit_manifest_with_head(
+            tx,
+            &snap_rec,
+            &entries,
+            &git,
+            Some(skip_scratch),
+            owner,
+            detached_id.is_none(),
+        )?;
         let write_lock_us = write_start.elapsed().as_micros() as u64;
-        if detached_id.is_none() { self.refresh_index_md(ws_id)?; }
+        if detached_id.is_none() {
+            self.refresh_index_md(ws_id)?;
+        }
 
         Ok(CheckpointResult {
             snapshot: snap_rec,
@@ -263,7 +277,7 @@ impl WorkspaceManager {
                 self.store.db().insert_workspace_repo(&wr)?;
             }
 
-            self.record_import(&ws_id, Some(&src_ws.ws_id),None)?;
+            self.record_import(&ws_id, Some(&src_ws.ws_id), None)?;
             self.insert_snapshot_copy(
                 &ws_id,
                 snap_id,
@@ -361,8 +375,12 @@ impl WorkspaceManager {
         if ws.state == "active" {
             let check = tempfile::Builder::new().prefix("verify-").tempdir_in(self.home().tmp_dir())?;
             let work = check.path().join("work");
-            self.materialize_snapshot_entries(&final_snapshot_id, &work, &check.path().join("outputs"))?;
-            self.verify_git_restore(&final_snapshot_id,&work)?;
+            self.materialize_snapshot_entries(
+                &final_snapshot_id,
+                &work,
+                &check.path().join("outputs"),
+            )?;
+            self.verify_git_restore(&final_snapshot_id, &work)?;
         }
         self.finish_dehydrate(ws_id, &final_snapshot_id, reclaimed_logical_bytes)
     }
@@ -770,11 +788,15 @@ impl WorkspaceManager {
     ) -> Result<usize, WorkspaceError> {
         let entries = self.complete_entries(snap_id)?;
         self.validate_asset_entries(&self.store.db().snapshot_assets(snap_id)?, &entries)?;
-        self.materialize_entries(&entries,work_dst,outputs_dst)
+        self.materialize_entries(&entries, work_dst, outputs_dst)
     }
 
-    pub(crate) fn materialize_entries(&self,entries:&[SnapshotEntry],work_dst:&Path,outputs_dst:&Path)
-        ->Result<usize,WorkspaceError>{
+    pub(crate) fn materialize_entries(
+        &self,
+        entries: &[SnapshotEntry],
+        work_dst: &Path,
+        outputs_dst: &Path,
+    ) -> Result<usize, WorkspaceError> {
         fs::create_dir_all(work_dst)?;
         fs::create_dir_all(outputs_dst)?;
 

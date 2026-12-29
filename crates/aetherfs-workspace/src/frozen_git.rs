@@ -37,13 +37,17 @@ fn invalid(reason: &str) -> WorkspaceError {
     WorkspaceError::GitFailed(format!("Cannot read frozen Git tree: {reason}"))
 }
 
-pub(crate) fn git_tree(repo: &Path, commit: &str) -> Result<BTreeMap<String, Blob>, WorkspaceError> {
+pub(crate) fn git_tree(
+    repo: &Path,
+    commit: &str,
+) -> Result<BTreeMap<String, Blob>, WorkspaceError> {
     let mut files = BTreeMap::new();
     if commit.is_empty() {
         return Ok(files);
     }
     let output = git_command(repo)
-        .env("GIT_NO_LAZY_FETCH","1").env("GIT_NO_REPLACE_OBJECTS","1")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .args(["ls-tree", "-rlz", "--full-tree", commit])
         .output()?;
     if !output.status.success() {
@@ -192,7 +196,8 @@ pub(crate) struct Reader {
 impl Reader {
     pub(crate) fn new(dir: &Path) -> Result<Self, WorkspaceError> {
         let mut child = git_command(dir)
-            .env("GIT_NO_LAZY_FETCH","1").env("GIT_NO_REPLACE_OBJECTS","1")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
             .args(["cat-file", "--batch"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
