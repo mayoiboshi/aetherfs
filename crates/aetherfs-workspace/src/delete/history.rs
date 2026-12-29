@@ -2,7 +2,7 @@
 //! together. They cannot serve as one another's independent copy.
 use super::{ImportBaseline, PREFLIGHT_FILE_LIMIT};
 use crate::git_util::safe_join_rel;
-use crate::retention::{check_refs, verified_git};
+use crate::retention::check_refs;
 use crate::{RetentionRisk, WorkspaceError, WorkspaceManager, WorkspacePaths};
 use aetherfs_cas::{SnapshotEntry, WorkspaceRecord};
 use std::collections::{BTreeMap, BTreeSet};
@@ -201,24 +201,19 @@ impl WorkspaceManager {
                         Some(repo),
                         self.home().root(),
                     )?;
-                    let status = verified_git(
-                        &dir,
-                        &[
-                            "status",
-                            "--porcelain=v1",
-                            "-z",
-                            "--ignored",
-                            "--untracked-files=all",
-                        ],
+                    let mounts = assets
+                        .iter()
+                        .map(|a| format!("inputs/{}", a.name))
+                        .collect();
+                    let files = self.inspect_repo_files(
+                        &work,
+                        rel,
+                        repo.env_id.as_deref(),
+                        &mounts,
+                        exports,
                     )?;
-                    if !refs.is_empty() || !status.is_empty() {
-                        missing = Some(format!(
-                            "{} · {}",
-                            rel,
-                            refs.first()
-                                .map(|v| v.path.as_str())
-                                .unwrap_or_else(|| status.split('\0').next().unwrap_or("Git"))
-                        ));
+                    if let Some(risk) = refs.first().or_else(|| files.first()) {
+                        missing = Some(format!("{} · {}", rel, risk.path));
                         break;
                     }
                 }

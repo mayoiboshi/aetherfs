@@ -94,6 +94,12 @@ pub struct RetentionRisk {
 pub struct DeleteWorkspacePreflight {
     #[serde(default)]
     pub risks: Vec<RetentionRisk>,
+    #[serde(default)]
+    pub ignored_file_total: usize,
+    #[serde(default)]
+    pub ignored_bytes: u64,
+    #[serde(default)]
+    pub ignored_files: Vec<String>,
     pub ws_id: String,
     pub name: String,
     pub state: String,

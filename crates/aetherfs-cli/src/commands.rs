@@ -118,6 +118,10 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                 let check = mgr.workspace_delete_preflight(&args.ws)?;
                 let mut text = format!("{} · {} · {} snapshots, {} deliveries will be removed\n",
                     check.ws_id,check.blocked_reason.as_deref().unwrap_or("ready"),check.snapshot_count,check.delivery_count);
+                if check.ignored_file_total > 0 {
+                    text.push_str(&format!("  Ignored: {} files, {} logical bytes (showing {})\n",
+                        check.ignored_file_total,check.ignored_bytes,check.ignored_files.len()));
+                }
                 for reason in &check.risks {
                     text.push_str(&format!("  {} · {} · {} · {}\n", reason.repo.as_deref().unwrap_or("."),
                         reason.kind,reason.path,reason.action));

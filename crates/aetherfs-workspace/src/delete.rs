@@ -9,7 +9,7 @@ use aetherfs_cas::{JournalEntry, JournalOp, JournalPhase};
 
 use crate::retention::{check_refs, RepoImport};
 use crate::RetentionRisk;
-use crate::git_util::{discover_git_repos, git_command, random_hex, safe_join_rel};
+use crate::git_util::{discover_git_repos, random_hex, safe_join_rel};
 use crate::project::normalize_repo_rel_path;
 use crate::types::{
     DeleteProjectResult, DeleteWorkspacePreflight, DeleteWorkspaceResult,
@@ -18,6 +18,7 @@ use crate::{WorkspaceError, WorkspaceManager};
 
 const PREFLIGHT_FILE_LIMIT: usize = 50;
 mod history;
+mod inspection;
 use history::Exports;
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -272,14 +273,27 @@ impl WorkspaceManager {
         let mut dirty_repos = Vec::new();
         let mut unsaved_files = Vec::new();
         let mut unsaved_file_total = 0usize;
+        let mut ignored_file_total = 0usize;
+        let mut ignored_bytes = 0u64;
+        let mut ignored_files = Vec::new();
         let mut unfrozen_commits = Vec::new();
         let mut unpublished_files = Vec::new();
 
         if ws.state == "active" && paths.work.symlink_metadata().is_ok_and(|m| m.is_dir()) {
             let exports = self.verified_exports(ws_id)?;
+            let mounts = match self.check_live_assets(ws_id) {
+                Ok(assets) => assets.into_iter().map(|a| format!("inputs/{}",a.name)).collect(),
+                Err(_) => {
+                    risks.push(RetentionRisk::local("unverified_mount",None,"inputs","verify_files"));
+                    BTreeSet::new()
+                }
+            };
             let changes = self.ordinary_changes(ws_id,&exports)
                 .unwrap_or_else(|e| vec![format!("[cannot verify files: {e}]")]);
             unsaved_file_total += changes.len();
+            for path in changes.iter().take(PREFLIGHT_FILE_LIMIT) {
+                risks.push(RetentionRisk::local("ordinary_file",None,path,"preserve_changes"));
+            }
             unsaved_files.extend(changes.into_iter().take(PREFLIGHT_FILE_LIMIT));
             let bound = self.store.db().list_workspace_repos(&ws.ws_id)?;
             let origin_hint = if ws.origin_path.is_empty() {
@@ -317,58 +331,33 @@ impl WorkspaceManager {
                 let repo_dir = safe_join_rel(&paths.work, rel)?;
                 if !repo_dir.join(".git").symlink_metadata().is_ok_and(|m| m.is_dir()) {
                     dirty_repo_set.insert(format!("{rel} (missing repository)"));
+                    risks.push(RetentionRisk::local("unverifiable_git",Some(rel),".git","verify_repository"));
                     continue;
                 }
                 let label = if rel == "." { "root repo" } else { rel.as_str() };
 
-                let status = git_command(&repo_dir)
-                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                    .args(["status", "--porcelain=v1", "--untracked-files=all", "-z"])
-                    .output();
-                if let Some(output) = status.ok().filter(|out| out.status.success() && out.stderr.is_empty()) {
-                    let tokens: Vec<&[u8]> = output
-                        .stdout
-                        .split(|byte| *byte == 0)
-                        .filter(|token| !token.is_empty())
-                        .collect();
-                    let mut idx = 0usize;
-                    let mut repo_has_changes = false;
-                    while idx < tokens.len() {
-                        let entry = tokens[idx];
-                        idx += 1;
-                        if entry.len() < 4 {
-                            continue;
-                        }
-                        let x = entry[0] as char;
-                        let y = entry[1] as char;
-                        if x == 'R' || y == 'R' || x == 'C' || y == 'C' {
-                            idx += 1;
-                        }
-                        let file_rel = String::from_utf8_lossy(&entry[3..]).into_owned();
-                        let full_path = if rel == "." {
-                            file_rel
-                        } else {
-                            format!("{rel}/{file_rel}")
-                        };
-                        if x == '?' && full_path.starts_with("artifacts/")
-                            && exports.covers_file(&paths.work,&full_path) {
-                            continue;
-                        }
-                        repo_has_changes = true;
-                        unsaved_file_total += 1;
-                        if unsaved_files.len() < PREFLIGHT_FILE_LIMIT {
-                            unsaved_files.push(full_path);
-                        }
-                    }
-                    if repo_has_changes {
-                        dirty_repo_set.insert(label.to_string());
-                    }
-                } else {
-                    dirty_repo_set.insert(format!("{label} (status unavailable)"));
-                }
-
                 let imported = baseline.as_ref().and_then(|b| b.repositories.get(rel));
                 let binding = bound.iter().find(|r| &r.rel_path == rel);
+                let files = self.inspect_repo_files(&paths.work,rel,binding.and_then(|b|b.env_id.as_deref()),&mounts,&exports)
+                    .unwrap_or_else(|_| vec![RetentionRisk::local("unverifiable_git",Some(rel),
+                        ".git","verify_repository")]);
+                for risk in files {
+                    dirty_repo_set.insert(label.to_owned());
+                    if risk.kind == "ignored_file" {
+                        ignored_file_total += 1;
+                        ignored_bytes = ignored_bytes.saturating_add(risk.bytes.unwrap_or_default());
+                        if ignored_files.len() < PREFLIGHT_FILE_LIMIT {
+                            ignored_files.push(risk.path.clone());
+                            risks.push(risk);
+                        }
+                    } else {
+                        unsaved_file_total += 1;
+                        if unsaved_files.len() < PREFLIGHT_FILE_LIMIT {
+                            unsaved_files.push(risk.path.clone());
+                            risks.push(risk);
+                        }
+                    }
+                }
                 let issues = check_refs(&repo_dir, rel, base_commit, imported, binding, self.home().root())
                     .unwrap_or_else(|_| vec![RetentionRisk::local("unverifiable_git",Some(rel),
                         ".git","verify_repository")]);
@@ -386,6 +375,7 @@ impl WorkspaceManager {
                 risks.push(RetentionRisk::local("unverified_history",None,"snapshots","review_history"));
             }
         } else {
+            risks.push(RetentionRisk::local("unavailable_workspace",None,"work","verify_files"));
             unsaved_files.push("[offline or missing workspace, verify its contents first]".into());
             unsaved_file_total += 1;
         }
@@ -420,6 +410,9 @@ impl WorkspaceManager {
 
         Ok(DeleteWorkspacePreflight {
             risks,
+            ignored_file_total,
+            ignored_bytes,
+            ignored_files,
             ws_id: ws.ws_id,
             name: ws.name,
             state: ws.state,

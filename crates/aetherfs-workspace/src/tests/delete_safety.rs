@@ -571,3 +571,60 @@ fn inspect_all_stashes_aliases_and_unresolved_refs_without_mutating_git() {
     assert!(check.requires_force);
     assert!(check.risks.iter().any(|r| r.kind=="unverifiable_git"));
 }
+
+#[test]
+fn ignored_entries_require_evidence_even_next_to_rebuildable_dependencies() {
+    let (tmp,_,mgr)=setup();
+    let origin=tmp.path().join("origin");
+    init_git_repo(&origin);
+    fs::write(origin.join(".gitignore"),"node_modules/\n").unwrap();
+    fs::write(origin.join("package-lock.json"),"{}").unwrap();
+    git(&origin,&["add","-A"]);
+    git(&origin,&["commit","-m","ignore dependencies"]);
+    let dep=tmp.path().join("base");
+    fs::create_dir(&dep).unwrap();
+    fs::write(dep.join("vendor.js"),b"code").unwrap();
+    let env=mgr.store().build_env_base("npm",&origin.join("package-lock.json"),&dep,Path::new("node_modules"),None).unwrap();
+    let w=mgr.spawn(SpawnRequest{source:SpawnSource::Git{repo_path:origin,rev:None},
+        env:EnvMountSpec::EnvId(env.env_id),..Default::default()}).unwrap();
+    let id=&w.workspace.ws_id;
+    let modules=w.paths.work.join("node_modules");
+    let before=mgr.workspace_delete_preflight(id).unwrap();
+    assert!(before.can_delete_directly,"{before:?}");
+    for i in 0..53 {fs::write(modules.join(format!("{i:02}.md")),b"note").unwrap();}
+    let local=mgr.workspace_delete_preflight(id).unwrap();
+    assert_eq!(local.ignored_files.len(),50);
+    assert_eq!(local.ignored_file_total,53);
+    assert_eq!(local.ignored_bytes,53*4);
+    fs::write(modules.join("vendor.js"),b"edit").unwrap();
+    assert_eq!(mgr.workspace_delete_preflight(id).unwrap().ignored_file_total,54);
+    fs::set_permissions(&modules,fs::Permissions::from_mode(0o000)).unwrap();
+    let denied=mgr.workspace_delete_preflight(id);
+    fs::set_permissions(&modules,fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(denied.unwrap().requires_force);
+}
+
+#[test]
+fn a_checkpoint_can_be_the_only_remaining_copy_of_a_draft_or_staged_change() {
+    for staged in [false,true] {
+        let (tmp,_,mgr)=setup();
+        let origin=tmp.path().join("history");
+        init_git_repo(&origin);
+        let w=spawn_git_ws(&mgr,&origin,None);
+        let id=&w.workspace.ws_id;
+        let file=w.paths.work.join("tracked.txt");
+        let old=fs::read(&file).unwrap();
+        fs::write(&file,b"draft").unwrap();
+        if staged {
+            git(&w.paths.work,&["add","tracked.txt"]);
+            fs::write(&file,&old).unwrap();
+        }
+        let snap=mgr.checkpoint(id,None).unwrap().snapshot.snap_id;
+        fs::write(&file,&old).unwrap();
+        git(&w.paths.work,&["reset","-q","HEAD","--","tracked.txt"]);
+        let check=mgr.workspace_delete_preflight(id).unwrap();
+        assert!(check.risks.iter().any(|r|r.kind=="history_only" && r.path.contains(&snap)),"{check:?}");
+        assert!(mgr.workspace_delete(id,false).is_err());
+        assert!(mgr.store.db().get_snapshot(&snap).unwrap().is_some());
+    }
+}
