@@ -52,10 +52,11 @@ function primaryPlan(dd) {
   const key=dd.delivery.progress?.primary?.plan_id;
   return (dd.plans || []).find(p=>p.plan_id===key) || dd.delivery.progress?.primary;
 }
-function mainText(status) {
+function mainText(status,tree) {
+  if (status==="not_merged" && tree==="identical") return L("当前内容一致，main 未包含原提交","Same tree, original commit absent from main");
   switch(status) {
     case "merged": return L("已合入 main","Merged into main");
-    case "not_merged": return L("未合入 main","Not merged into main");
+    case "not_merged": return L("本地 main 未包含原提交","Original commit absent from local main");
     case "no_main": return L("无本地 main 分支","No local main branch");
     default: return L("无法核实 main","Cannot verify main");
   }
@@ -64,9 +65,31 @@ function mainHelp() {
   return L("按本地 main 的提交历史判断。压缩合并或变基后，原提交可能不在历史中。未查询远端。",
     "Checks the original commit in local main history. Squash or rebase may rewrite it. Remotes are not queried.");
 }
-function mainMark(status) {
-  return `<span class="ds-merge" data-main="${esc(status||"unknown")}" title="${esc(mainHelp())}">
-    ${icon(status==="merged"?"merge":status==="not_merged"?"branch":"info",14)}${esc(mainText(status))}</span>`;
+// Timestamps are observations, not changes. Do not reset scroll, selection
+// or expanded controls merely because a check ran again.
+function gitFacts(value) {
+  return JSON.stringify(value,(key,v)=>key==="checked_at" ? undefined : v);
+}
+function mainEvidence(repo,includeHistory=false) {
+  if (!repo?.checked_at) return "";
+  const bits=[];
+  if (includeHistory) bits.push(mainText(repo.main_status,repo.tree_status));
+  if (repo.main_status!=="not_merged" || repo.tree_status!=="identical") {
+    bits.push(repo.tree_status==="identical" ? L("当前内容一致","Same tree") :
+      repo.tree_status==="different" ? L("当前内容有差异","Trees differ") :
+      L("当前内容未核实","Tree unverified"));
+  }
+  bits.push(repo.branch_status==="missing" ? L("审阅分支现已不存在","Review branch no longer exists") :
+    repo.branch_status==="moved" ? L("审阅分支已移动","Review branch moved") :
+    repo.branch_status==="unchanged" ? L("审阅分支仍在","Review branch present") :
+    L("审阅分支未核实","Review branch unverified"));
+  return '<div class="repo-proof" data-tree="'+esc(repo.tree_status)+'" data-branch="'+esc(repo.branch_status)+'" title="'+esc(mainHelp())+'">' +
+    bits.map(line=>'<span>'+esc(line)+'</span>').join("")+
+    '<time datetime="'+esc(repo.checked_at)+'">'+esc(L("核验于 ","Checked ")+fmtDate(repo.checked_at))+'</time></div>';
+}
+function mainMark(status,tree) {
+  return `<span class="ds-merge" data-main="${esc(status||"unknown")}" data-content="${esc(tree||"unknown")}" title="${esc(mainHelp())}">
+    ${icon(status==="merged"?"merge":status==="not_merged"?"branch":"info",14)}${esc(mainText(status,tree))}</span>`;
 }
 function targetCopy(value, path, label) {
   if (!value) return "";
@@ -85,21 +108,19 @@ function targetPath(path) {
   return `<div class="ds-location"><code title="${esc(path)}">${esc(formatHomeDisplayPath(path))}</code>${targetCopy(path,true)}</div>`;
 }
 function gitDestination(repo, applied, compact) {
-  const branchNote=repo.branch_status==="missing" ? L("审阅分支现已不存在","Review branch no longer exists")
-    : repo.branch_status==="moved" ? L("审阅分支已移动，按定稿提交核对","Review branch moved. Checked the frozen commit.") : "";
   const title=repo.rel_path==="." ? pathBasename(repo.origin_path || "") : repo.rel_path;
   const candidate=repo.candidate_commit || "";
   return `<div class="ds-repo">
     <div class="ds-repo-head">
       <span class="ds-repo-name">${icon("git",14)}${esc(title || L("源仓库","Source repository"))}</span>
-      ${applied?mainMark(repo.main_status):""}
+      ${applied?mainMark(repo.main_status,repo.tree_status):""}
     </div>
     ${repo.origin_path ? targetPath(repo.origin_path):""}
     ${applied && !compact ? `<div class="ds-commits">
       <span>${L("定稿提交","Candidate")} <code title="${esc(candidate)}">${esc(shortSha(candidate))}</code></span>
       ${repo.main_commit ? `<span>main <code title="${esc(repo.main_commit)}">${esc(shortSha(repo.main_commit))}</code></span>` : ""}
     </div>` : ""}
-    ${applied && branchNote ? `<div class="ds-caution">${esc(branchNote)}</div>`:""}
+    ${applied ? mainEvidence(repo) : ""}
   </div>`;
 }
 function deliveryTarget(plan,compact) {
@@ -153,7 +174,7 @@ function deliveryReceipt(dd,compact=false,planId=null) {
     ${show.map(p=>deliveryTarget(p,compact)).join("")}
     ${stage==="applied"&&!applied.length ? `<p class="ds-caution">${L("交付已记录，目标信息不可用。","Delivery recorded, destination unavailable.")}</p>`:""}
     ${compact&&applied.length>show.length?`<button class="link-btn" data-view-delivery="${esc(del.delivery_id)}">${esc(L("查看全部 "+applied.length+" 个交付目标","View all "+applied.length+" destinations"))}</button>`:""}
-    ${!compact && checked ? `<p class="ds-hint" title="${esc(mainHelp())}">${esc(L("按本地 main 的提交历史核对。AFS 创建审阅分支，不自动合并或推送。","Checked against local main history. AFS creates review branches without merging or pushing."))}</p>`:""}
+    ${!compact && checked ? `<p class="ds-hint" title="${esc(mainHelp())}">${esc(L("分别核对本地 main 的提交历史与当前文件树。内容一致也可能来自压缩合并或变基。未查询远端。","Local main history and trees are checked separately. Squash or rebase can preserve a tree. Remotes are not queried."))}</p>`:""}
     ${attempt ? `<div class="ds-attempt">
       <p class="${pending?"ds-hint":"ds-caution"}">${esc(pending
         ? (stage==="applied"?L("另有预检待确认，尚未写入新目标。","Another preflight awaits confirmation. No new writes yet."):L("预检通过，待确认。尚未写入目标。","Awaiting confirmation. Nothing written yet."))
@@ -170,7 +191,7 @@ function mainSummary(dd) {
   if (git.some(p=>!p.git_targets?.length)) return mainMark("unknown");
   const repos=git.flatMap(p=>p.git_targets);
   const statuses=new Set(repos.map(r=>r.main_status));
-  if (statuses.size===1) return mainMark(repos[0].main_status);
+  if (statuses.size===1) return mainMark(repos[0].main_status,repos.every(r=>r.tree_status==="identical") ? "identical" : null);
   const mixed=statuses.has("merged") && statuses.has("not_merged");
   return `<span class="ds-merge" data-main="mixed">${icon("split",13)}${esc(mixed
     ? L("部分已合入 main","Partially merged into main") : L("分仓查看 main","Check main per repo"))}</span>`;
@@ -282,7 +303,7 @@ async function checkVisibleDelivery() {
     const dd=await fetchDeliveryReceipt(wsId,did);
     if (dd && visible()===dd && !state.modal &&
         (JSON.stringify(old.delivery.progress)!==JSON.stringify(dd.delivery.progress) ||
-         JSON.stringify(old.plans.map(p=>p.git_targets))!==JSON.stringify(dd.plans.map(p=>p.git_targets)))) {
+         gitFacts(old.plans.map(p=>p.git_targets))!==gitFacts(dd.plans.map(p=>p.git_targets)))) {
       refreshCurrentView();
     }
   } catch (_) {

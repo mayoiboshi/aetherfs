@@ -48,7 +48,7 @@ function renderRepoStatus(r) {
     symbol = icon("checkCircle", 14);
     style = "merged";
   } else if (stats.since_delivery === 0) {
-    title = r.main_status === "not_merged" ? L("已定稿，未合入 main", "Frozen, not merged into main") :
+    title = r.main_status === "not_merged" ? mainText(r.main_status,r.tree_status) :
       r.main_status === "unknown" || r.main_status === "no_main" ? L("已定稿，无法确认合并", "Frozen, merge unverified") :
       L("已定稿，无新改动", "Frozen, no new changes");
   } else if (stats.uncommitted) {
@@ -70,5 +70,6 @@ function renderRepoStatus(r) {
     '<small>' + esc(L("上次已合入 main", "Previous freeze merged into main")) + '</small>' : "";
   return '<div class="repo-status" data-repo-status="' + esc(r.rel_path) + '">' +
     '<div class="repo-signal '+style+'">' + symbol + esc(title) + prior + '</div>' +
-    '<div class="repo-breakdown">' + bits.map(([label,hint]) => '<span title="'+esc(hint)+'">'+esc(label)+'</span>').join("") + '</div></div>';
+    '<div class="repo-breakdown">' + bits.map(([label,hint]) => '<span title="'+esc(hint)+'">'+esc(label)+'</span>').join("") + '</div>' +
+    mainEvidence(r,stats.since_delivery!==0 || stats.unavailable || r.main_status==="no_main") + '</div>';
 }

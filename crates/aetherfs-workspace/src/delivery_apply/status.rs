@@ -17,6 +17,10 @@ pub struct GitDestination {
     pub main_commit: Option<String>,
     pub branch_status: &'static str,
     pub main_status: &'static str,
+    pub tree_status: &'static str,
+    pub candidate_tree: Option<String>,
+    pub main_tree: Option<String>,
+    pub checked_at: Option<String>,
 }
 
 fn local_git(origin: &Path) -> Command {
@@ -35,6 +39,7 @@ fn is_oid(s: &str) -> bool {
 
 impl GitDestination {
     fn check(&mut self, item: &PlanGitRepoItem) {
+        self.checked_at = Some(crate::git_util::now_rfc3339());
         let path = Path::new(&self.origin_path);
         let git = path.join(".git");
         if !path.is_absolute()
@@ -84,6 +89,32 @@ impl GitDestination {
             self.main_status = "no_main";
             return;
         };
+        // A squash or rebase can produce the exact tree with different parents.
+        // Resolve immutable OIDs from the observation above. Never compare a
+        // changing branch name or infer commit reachability from equal trees.
+        if let Ok(trees) = local_git(path)
+            .args([
+                "rev-parse",
+                &format!("{}^{{tree}}", self.candidate_commit),
+                &format!("{main}^{{tree}}"),
+            ])
+            .stderr(Stdio::piped())
+            .output()
+            && trees.status.success()
+            && trees.stderr.is_empty()
+            && let Ok(lines) = std::str::from_utf8(&trees.stdout)
+            && let [candidate, current] = lines.lines().collect::<Vec<_>>().as_slice()
+            && is_oid(candidate)
+            && is_oid(current)
+        {
+            self.candidate_tree = Some((*candidate).into());
+            self.main_tree = Some((*current).into());
+            self.tree_status = if candidate == current {
+                "identical"
+            } else {
+                "different"
+            };
+        }
         // A review branch can advance, be reset or disappear after a merge.
         // Always check the frozen candidate against the observed main tip.
         let result = local_git(path)
@@ -127,6 +158,10 @@ impl DeliveryDetail {
                     main_commit: None,
                     branch_status: "unknown",
                     main_status: "unknown",
+                    tree_status: "unknown",
+                    candidate_tree: None,
+                    main_tree: None,
+                    checked_at: None,
                 };
                 if matches!(plan.status.as_str(), "applied" | "completed")
                     && self.repos.iter().any(|repo| {

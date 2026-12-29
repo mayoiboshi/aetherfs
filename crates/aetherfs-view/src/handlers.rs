@@ -1231,9 +1231,8 @@ fn build_repo_changes(mgr: &WorkspaceManager, detail: &WorkspaceDetail) -> Vec<V
                 },
                 _ => (None, latest.is_err() || frozen.is_some()),
             };
-            let main_status = destinations.get(rel_path)
-                .filter(|dest| dest.origin_path == origin_path)
-                .map(|dest| dest.main_status);
+            let destination = destinations.get(rel_path)
+                .filter(|dest| dest.origin_path == origin_path);
             json!({
                 "rel_path": rel_path,
                 "origin_path": origin_path,
@@ -1247,7 +1246,11 @@ fn build_repo_changes(mgr: &WorkspaceManager, detail: &WorkspaceDetail) -> Vec<V
                 "since_delivery_files": since_delivery_files,
                 "delivery_id": frozen.map(|r| &r.delivery_id),
                 "delivery_commit": frozen.map(|r| &r.candidate_commit),
-                "main_status": main_status,
+                "main_status": destination.map(|d| d.main_status),
+                "tree_status": destination.map(|d| d.tree_status),
+                "branch_status": destination.map(|d| d.branch_status),
+                "target_branch": destination.map(|d| &d.target_branch),
+                "checked_at": destination.and_then(|d| d.checked_at.as_ref()),
                 "comparison_unavailable": comparison_unavailable,
                 "changes": changes,
                 "inherited_local": repos_inherited_local(detail, rel_path),

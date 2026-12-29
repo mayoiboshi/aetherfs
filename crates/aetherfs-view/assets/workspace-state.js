@@ -208,7 +208,7 @@ async function recheckVisibleRepos(fromFocus = false) {
         tab !== state.activeTab || !live() || state.modal || !loadedWorkspace(id) ||
         next.detail?.workspace?.ws_id !== id || !Array.isArray(next.repo_changes)) return;
     state.repoCheckedAt = Date.now();
-    const changed = JSON.stringify(before.repo_changes) !== JSON.stringify(next.repo_changes);
+    const changed = gitFacts(before.repo_changes) !== gitFacts(next.repo_changes);
     if (changed) {
       state.detailResp = next;
       if (tab === "code" && state.codeView.filterMode === "since_delivery" &&

@@ -631,11 +631,21 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                         a.rel_path, a.version_id, a.blob_hash
                     ));
                 }
-                for p in &detail.plans {
+                let mut value = serde_json::to_value(&detail)?;
+                for (i,p) in detail.plans.iter().enumerate() {
                     let status = if detail.delivery.is_revoked() && p.status == "planned" { "expired" } else { &p.status };
                     human.push_str(&format!("  plan {} [{}] mode={}\n", p.plan_id, status, p.mode));
+                    if p.mode=="git" && matches!(p.status.as_str(),"applied"|"completed") {
+                        let targets=detail.git_destinations(p);
+                        for r in &targets {
+                            human.push_str(&format!("    {} · local main ancestry={} tree={} · {}={} · checked {}\n",
+                                r.rel_path,r.main_status,r.tree_status,r.target_branch,r.branch_status,
+                                r.checked_at.as_deref().unwrap_or("unknown")));
+                        }
+                        value["plans"][i]["git_targets"]=json!(targets);
+                    }
                 }
-                Ok(CommandOutput::ok(serde_json::to_value(&detail)?, human))
+                Ok(CommandOutput::ok(value, human))
             }
         },
         Command::Apply(args) => {

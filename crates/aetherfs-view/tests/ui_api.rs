@@ -1354,6 +1354,8 @@ async fn test_12_stage2_delivery_and_artifact_endpoints() {
     assert_eq!(applied["delivery"]["progress"]["stage"], "applied");
     assert_eq!(applied["delivery"]["progress"]["applied_count"], 1);
     assert_eq!(target["main_status"], "not_merged");
+    assert_eq!(target["tree_status"], "different");
+    assert!(target["checked_at"].is_string());
     assert_eq!(target["main_commit"], fx.base_commit);
     assert_eq!(target["target_branch"], branch_name);
     assert_eq!(target["branch_status"], "unchanged");
@@ -1373,6 +1375,8 @@ async fn test_12_stage2_delivery_and_artifact_endpoints() {
     let after = bearer_get(srv.addr, &detail_url, &srv.token).await.json();
     let updated = &after["plans"][0]["git_targets"][0];
     assert_eq!(updated["main_status"], "merged");
+    assert_eq!(updated["tree_status"], "identical");
+    assert_eq!(updated["candidate_tree"],updated["main_tree"]);
     assert_eq!(updated["branch_status"], "missing");
     assert_eq!(after["delivery"]["progress"],progress);
     assert_eq!(after["plans"][0]["plan_id"],plan_id);

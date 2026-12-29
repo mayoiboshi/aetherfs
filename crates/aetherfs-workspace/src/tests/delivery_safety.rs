@@ -535,3 +535,80 @@ fn delivery_status_uses_applied_repos_and_frozen_candidate_not_branch_tip() {
         "unknown"
     );
 }
+
+#[test]
+fn original_commit_and_current_tree_are_independent_local_evidence() {
+    for strategy in ["merge","squash","rebase","cherry-pick","partial","other","no-main","later"] {
+        let (tmp,_,m)=setup();
+        let origin=tmp.path().join("original");
+        init_git_repo(&origin);
+        let w=m.spawn(SpawnRequest{source:SpawnSource::Git{repo_path:origin.clone(),rev:None},..Default::default()}).unwrap();
+        let work=&w.paths.work;
+        fs::write(work.join("change"),"a").unwrap();
+        fs::write(work.join("another"),"b").unwrap();
+        git(work,&["add","-A"]);
+        git(work,&["commit","-m","candidate"]);
+        let d=freeze(&m,&w);
+        let plan=preview(&m,&d,None).plan_id.unwrap();
+        let did=&d.delivery.delivery_id;
+        let before=m.delivery_show(did).unwrap();
+        let pending=&before.git_destinations(&before.plans[0])[0];
+        assert!(pending.checked_at.is_none());
+        assert_eq!(pending.tree_status,"unknown");
+        m.apply_delivery_confirm(did,&plan).unwrap();
+        let after=m.delivery_show(did).unwrap();
+        let check=|| after.git_destinations(&after.plans[0]).remove(0);
+        assert_eq!(check().tree_status,"different");
+        let (ancestry,tree)=match strategy {
+            "merge"|"later"=>{
+                git(&origin,&["merge","--no-ff","review","-m","merge"]);
+                git(&origin,&["branch","-d","review"]);
+                if strategy=="later" {
+                    fs::write(origin.join("another"),"later").unwrap();
+                    git(&origin,&["commit","-am","another edit"]);
+                    ("merged","different")
+                } else { ("merged","identical") }
+            }
+            "squash"=>{
+                git(&origin,&["merge","--squash","review"]);
+                git(&origin,&["commit","-m","squashed"]);
+                git(&origin,&["branch","-D","review"]);
+                ("not_merged","identical")
+            }
+            "rebase"=>{
+                git(&origin,&["commit","--allow-empty","-m","metadata"]);
+                git(&origin,&["switch","review"]);
+                git(&origin,&["rebase","main"]);
+                git(&origin,&["switch","main"]);
+                git(&origin,&["merge","--ff-only","review"]);
+                ("not_merged","identical")
+            }
+            "cherry-pick"=>{
+                git(&origin,&["commit","--allow-empty","-m","metadata"]);
+                git(&origin,&["cherry-pick","review"]);
+                ("not_merged","identical")
+            }
+            "partial"=>{
+                git(&origin,&["checkout","review","--","change"]);
+                git(&origin,&["commit","-m","partial"]);
+                ("not_merged","different")
+            }
+            "other"=>{
+                git(&origin,&["checkout","-b","integration"]);
+                git(&origin,&["merge","--ff-only","review"]);
+                ("not_merged","different")
+            }
+            _=>{git(&origin,&["branch","-m","main","trunk"]);("no_main","unknown")}
+        };
+        let facts=check();
+        assert_eq!((facts.main_status,facts.tree_status),(ancestry,tree),"{strategy}: {facts:?}");
+        assert!(facts.checked_at.is_some());
+        if strategy=="squash" {
+            assert_eq!(facts.branch_status,"missing");
+            assert!(m.workspace_delete_preflight(&w.workspace.ws_id).unwrap().requires_force,
+                "an equal tree without the original commit cannot protect history");
+        }
+        if strategy=="rebase" {assert_eq!(facts.branch_status,"moved");}
+        if tree=="identical"{assert_eq!(facts.candidate_tree,facts.main_tree);}
+    }
+}
