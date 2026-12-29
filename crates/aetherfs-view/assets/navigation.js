@@ -206,6 +206,13 @@ function renderWsTreeRow(w, defaultWsId) {
 }
 
 function renderSidebarTree() {
+  // An asynchronous storage/activity response can land between pointerdown
+  // and the first move. Replacing the handle here would lose pointer capture.
+  if (sidebarOrder.drag?.handle.isConnected) {
+    sidebarOrder.pendingTree = true;
+    return;
+  }
+  sidebarOrder.pendingTree = false;
   const anchor = captureSidebarFocus();
   const allWs = getWorkspaces();
   const projects = orderedProjects();

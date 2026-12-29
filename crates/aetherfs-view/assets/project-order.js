@@ -127,6 +127,10 @@ function endProjectDrag() {
   const drag = sidebarOrder.drag;
   if (!drag) return;
   sidebarOrder.drag = null;
+  if (sidebarOrder.pendingTree) {
+    // Give the final click/drop a chance to render its own new order first.
+    requestAnimationFrame(() => { if (sidebarOrder.pendingTree) renderSidebarTree(); });
+  }
   if (drag.frame) cancelAnimationFrame(drag.frame);
   if (drag.handle.hasPointerCapture?.(drag.pointer)) drag.handle.releasePointerCapture(drag.pointer);
   delete drag.handle.dataset.projectDragging;
@@ -168,6 +172,7 @@ document.addEventListener("pointerdown",e=>{
 document.addEventListener("pointermove",e=>{
   const drag=sidebarOrder.drag;
   if (!drag || e.pointerId!==drag.pointer) return;
+  if (e.buttons === 0) return endProjectDrag();
   if (!drag.active) {
     if (Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5) return;
     if (!drag.handle.isConnected) return endProjectDrag();

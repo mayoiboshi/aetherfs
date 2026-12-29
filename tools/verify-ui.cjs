@@ -314,6 +314,20 @@ async function main() {
     await projectButton('expand').click()
     await title(orchard).dragTo(title(afsProject))
     assert.deepEqual(await order(),[studio,orchard,afsProject])
+    // A space measurement may finish after pointerdown or after capture.
+    // Exercise the real request and preserve the active element in both cases.
+    for (const [fromId,toId,started] of [[afsProject,orchard,false],[orchard,afsProject,true]]) {
+      const from=await title(fromId).boundingBox(),to=await title(toId).boundingBox()
+      // The icon at the leading edge is a separate pin button.
+      const startX=from.x+from.width/2, startY=from.y+from.height/2
+      await page.mouse.move(startX,startY)
+      await page.mouse.down()
+      if(started)await page.mouse.move(startX+10,startY)
+      await page.evaluate(()=>loadLedger(true))
+      await page.mouse.move(to.x+to.width/2,to.y+to.height/2,{steps:8})
+      await page.mouse.up()
+      assert.deepEqual(await order(),[studio,fromId,toId])
+    }
     await snap('sidebar',page.locator('#sidebar'))
     await projectButton('pin',studio).click()
     await projectButton('arrange').click()
