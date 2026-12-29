@@ -66,6 +66,10 @@ pub struct JournalEntry {
     pub db_row_id: Option<String>,
     #[serde(default)]
     pub detail: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub original_tree:Option<crate::TreeSeal>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub preserved:Option<PathBuf>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -83,6 +87,8 @@ impl JournalEntry {
             db_table: None,
             db_row_id: None,
             detail: None,
+            original_tree: None,
+            preserved: None,
             created_at: now.clone(),
             updated_at: now,
         }
@@ -113,7 +119,33 @@ impl JournalStore {
         self.dir.join(format!("{op_id}.json"))
     }
 
-    /// Persists `entry` atomically and fsyncs both the file and `journals/` directory.
+    fn rollback_marker(&self, id:&str)->PathBuf {
+        self.dir.join(format!(".rollback-{}.pending",crate::hash_bytes(id.as_bytes())))
+    }
+
+    /// New journals maintain one small marker per pending swap. Import any
+    /// unfinished journals written by older builds on first use only.
+    pub fn pending_rollback(&self,id:&str)->Result<bool,CasError>{
+        let initialized=self.dir.join(".rollback-index-v6");
+        if !initialized.try_exists().map_err(|e|CasError::io(&initialized,e))? {
+            for entry in self.list_for_gc()? {
+                if entry.op==JournalOp::Rollback && !entry.phase.is_terminal()
+                    && let Some(ws)=entry.db_row_id.as_deref() {
+                    atomic_write_file(&self.rollback_marker(ws),entry.op_id.as_bytes())?;
+                }
+            }
+            atomic_write_file(&initialized,b"6\n")?;
+        }
+        let marker=self.rollback_marker(id);
+        match fs::read_to_string(&marker) {
+            Ok(op) if op.is_empty() || op.contains('/') || op.contains("..") => Ok(true),
+            Ok(op)=>Ok(self.read(&op)?.is_none_or(|j|!j.phase.is_terminal())),
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),
+            Err(e)=>Err(CasError::io(marker,e))
+        }
+    }
+
+    /// Persists the recovery decision before a directory can be swapped.
     pub fn write(&self, entry: &mut JournalEntry) -> Result<(), CasError> {
         if entry.op_id.is_empty()
             || entry.op_id.contains('/')
@@ -128,6 +160,14 @@ impl JournalStore {
         entry.updated_at = now_rfc3339();
         let bytes = serde_json::to_vec_pretty(entry)?;
         atomic_write_file(&self.path_for(&entry.op_id), &bytes)?;
+        if entry.op==JournalOp::Rollback && let Some(id)=entry.db_row_id.as_deref() {
+            let marker=self.rollback_marker(id);
+            if !entry.phase.is_terminal() {
+                atomic_write_file(&marker,entry.op_id.as_bytes())?;
+            } else if fs::read_to_string(&marker).ok().as_deref()==Some(entry.op_id.as_str()) {
+                fs::remove_file(&marker).map_err(|e|CasError::io(marker,e))?;
+            }
+        }
         fsync_dir(&self.dir)?;
         Ok(())
     }
@@ -185,6 +225,8 @@ impl JournalStore {
 pub struct RepairReport {
     pub scanned: usize,
     pub skipped_terminal: usize,
+    #[serde(default)]
+    pub restored_rollback_ids: Vec<String>,
     pub restored: usize,
     pub rolled_back: usize,
     pub completed: usize,
@@ -249,6 +291,22 @@ fn cleanup_delete_ws_sidecars(home: &AetherHome, entry: &JournalEntry) {
                 }
             }
         }
+    }
+}
+
+/// Retain edits made through a file handle that outlived a directory swap.
+pub fn finish_saved_tree(saved:&Path,original:Option<&crate::TreeSeal>)->Result<Option<PathBuf>,CasError>{
+    let displaced=saved.with_extension("uncommitted");
+    if saved.symlink_metadata().is_err_and(|e|e.kind()==std::io::ErrorKind::NotFound) {
+        return Ok(displaced.symlink_metadata().is_ok().then_some(displaced));
+    }
+    if original.is_some_and(|seal|!seal.matches(saved).unwrap_or(false)) {
+        if displaced.symlink_metadata().is_ok() {return Err(CasError::Journal("Recovery conflict already preserved".into()));}
+        restore_rename(saved,&displaced)?;
+        Ok(Some(displaced))
+    }else{
+        remove_any(saved)?;
+        Ok(None)
     }
 }
 
@@ -328,7 +386,11 @@ pub(crate) fn repair_with_db(
                     if !root.join("work").is_dir() {
                         return Err(missing());
                     }
-                    remove_any(saved)?;
+                    if let Some(path)=finish_saved_tree(saved,entry.original_tree.as_ref())? {
+                        report.warnings.push(format!("Retained changed pre-rollback files at {}",path.display()));
+                        entry.preserved=Some(path);
+                    }
+                    report.restored_rollback_ids.push(id.to_owned());
                     entry.phase = JournalPhase::Completed;
                 } else {
                     if saved.is_dir() {

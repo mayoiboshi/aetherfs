@@ -227,3 +227,92 @@ fn precommit_recovery_preserves_a_replacement_and_the_original() {
     assert_eq!(mgr.store.repair().unwrap().restored, 1);
     intact(&mgr, &p, &children);
 }
+
+#[test]
+fn review_batch_detects_late_writes_in_staged_or_live_children() {
+    use std::io::Write;
+    for moment in ["before-move", "before-commit"] {
+        let (_tmp, _, mgr) = setup();
+        let (project, children) = project(&mgr);
+        let path = children[0].paths.work.join("STATUS.md");
+        let writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let preview = mgr.project_delete_preflight(&project).unwrap();
+        let result = mgr.execute_project_deletion(
+            &project,
+            true,
+            false,
+            Some(&preview.confirmation),
+            |point, i| {
+                if point == moment && (i == 0 || i == 3) {
+                    (&writer).write_all(b"late edit").unwrap();
+                    writer.sync_all().unwrap();
+                }
+                Ok(())
+            },
+        );
+        assert!(result.is_err(), "{moment}");
+        intact(&mgr, &project, &children);
+        assert!(fs::read(path).unwrap().ends_with(b"late edit"));
+    }
+}
+
+#[test]
+fn review_restore_all_even_if_progress_cannot_be_saved() {
+    let (_tmp, _, mgr) = setup();
+    let (p, children) = project(&mgr);
+    let err=mgr.execute_project_deletion(&p,true,false,None,|phase,i|{
+        if phase=="moved" && i==1 {
+            mgr.store.db().connection().execute_batch(
+                "CREATE TEMP TRIGGER blocked BEFORE UPDATE ON project_deletions BEGIN SELECT RAISE(ABORT,'test'); END;"
+            ).unwrap();
+            return Err(CasError::Journal("simulated".into()));
+        }
+        Ok(())
+    }).unwrap_err();
+    intact(&mgr, &p, &children);
+    assert!(err.to_string().contains("del-project-"));
+    mgr.store
+        .db()
+        .connection()
+        .execute_batch("DROP TRIGGER blocked")
+        .unwrap();
+    assert_eq!(mgr.store.repair().unwrap().restored, 1);
+    assert_eq!(mgr.store.repair().unwrap().restored, 0);
+}
+
+#[test]
+fn review_project_template_change_invalidates_cascade_even_during_staging() {
+    let (tmp, _, mgr) = setup();
+    let (p, children) = project(&mgr);
+    let origin = tmp.path().join("external");
+    init_git_repo(&origin);
+    let initial = mgr.project_delete_preflight(&p).unwrap();
+    mgr.project_add_repo(AddProjectRepoRequest {
+        project_id: p.clone(),
+        rel_path: "repos/add".into(),
+        origin_path: origin,
+        default_ref: None,
+        origin_url: None,
+    })
+    .unwrap();
+    assert_eq!(
+        mgr.project_delete_checked(&p, true, true, Some(&initial.confirmation))
+            .unwrap_err()
+            .error_code(),
+        "DELETE_PREFLIGHT_STALE"
+    );
+    let new = mgr.project_delete_preflight(&p).unwrap();
+    assert_eq!(new.repositories.len(), 1);
+    let result =
+        mgr.execute_project_deletion(&p, true, true, Some(&new.confirmation), |phase, _| {
+            if phase == "before-commit" {
+                let mut r = new.repositories[0].clone();
+                r.rel_path = "other".into();
+                mgr.store.db().insert_project_repo(&r)?;
+            }
+            Ok(())
+        });
+    assert_eq!(result.unwrap_err().error_code(), "PROJECT_DELETE_RESTORED");
+    assert_eq!(mgr.project_show(&p).unwrap().repos.len(), 2);
+    intact(&mgr, &p, &children);
+}

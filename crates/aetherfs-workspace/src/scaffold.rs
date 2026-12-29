@@ -1,21 +1,10 @@
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::time::UNIX_EPOCH;
 
 use crate::{WorkspaceError, WorkspaceManager};
 
-fn scratch_identity(work: &Path) -> Option<String> {
-    let path = work.join("scratch");
-    let meta = path.symlink_metadata().ok()?;
-    if !meta.is_dir() || work.join(".git").symlink_metadata().is_ok()
-        || path.join(".git").symlink_metadata().is_ok() {
-        return None;
-    }
-    let birth = meta.created().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
-    Some(format!("{}:{}:{birth}", meta.dev(), meta.ino()))
-}
+use aetherfs_cas::scratch_identity;
 
 impl WorkspaceManager {
     pub(crate) fn managed_scratch(&self, id: &str, work: &Path) -> Result<bool, WorkspaceError> {

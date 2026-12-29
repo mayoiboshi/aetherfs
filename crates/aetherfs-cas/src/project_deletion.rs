@@ -95,6 +95,8 @@ struct OwnedPath {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeletionMember {
     ws_id: String,
+    seal: crate::TreeSeal,
+    cleanup_started: bool,
     roots: Vec<OwnedPath>,
     links: Vec<OwnedPath>,
 }
@@ -132,6 +134,7 @@ impl DeletionMember {
         id: &str,
         sidecars: Vec<PathBuf>,
         shortcuts: Vec<PathBuf>,
+        seal: crate::TreeSeal,
     ) -> Result<Self, CasError> {
         if !component(id) {
             return Err(ambiguous());
@@ -162,6 +165,8 @@ impl DeletionMember {
         }
         Ok(Self {
             ws_id: id.into(),
+            seal,
+            cleanup_started: false,
             roots,
             links,
         })
@@ -172,6 +177,7 @@ impl DeletionMember {
 pub struct DeletionBatch {
     receipt: BatchReceipt,
     project_created: String,
+    repositories: Vec<crate::ProjectRepoRecord>,
     members: Vec<DeletionMember>,
 }
 
@@ -239,6 +245,20 @@ impl DeletionBatch {
 
     pub fn commit(&mut self, home: &AetherHome, db: &MetaDb) -> Result<(), CasError> {
         self.validate(home)?;
+        // External editors need not hold our lease. Re-read the staged trees
+        // after the last rename, outside SQLite's single-writer section.
+        for (i, m) in self.members.iter().enumerate() {
+            let q = self.slot(home, i, 0);
+            if m.roots
+                .first()
+                .is_none_or(|r| r.path != home.workspaces_dir().join(&m.ws_id))
+                || !m.seal.matches(&q)?
+            {
+                return Err(CasError::Journal(
+                    "Workspace contents changed after review".into(),
+                ));
+            }
+        }
         let tx = db.unchecked_transaction()?;
         // Obtain SQLite's writer lease before checking the complete membership.
         self.persist(&tx)?;
@@ -249,6 +269,7 @@ impl DeletionBatch {
             .collect::<Result<Vec<_>, _>>()?;
         drop(statement);
         if !ids.iter().eq(self.members.iter().map(|m| &m.ws_id))
+            || db.list_project_repos(&self.receipt.project_id)? != self.repositories
             || !db.project_assets(&self.receipt.project_id)?.is_empty()
             || self.receipt.items.iter().any(|r| r.progress != "staged")
         {
@@ -300,6 +321,7 @@ impl MetaDb {
         home: &AetherHome,
         id: &str,
         project: &ProjectRecord,
+        repositories: Vec<crate::ProjectRepoRecord>,
         members: Vec<DeletionMember>,
     ) -> Result<DeletionBatch, CasError> {
         let r = BatchReceipt {
@@ -321,6 +343,7 @@ impl MetaDb {
         let batch = DeletionBatch {
             receipt: r,
             project_created: project.created_at.clone(),
+            repositories,
             members,
         };
         batch.validate(home)?;
@@ -384,11 +407,22 @@ impl MetaDb {
             if batch.receipt.items[i].progress == done {
                 continue;
             }
-            let entry = &batch.members[i];
             let result = (|| -> Result<(), CasError> {
                 if committed {
                     before_cleanup(i)?;
+                    if !batch.members[i].cleanup_started {
+                        let q = batch.slot(home, i, 0);
+                        let member = &batch.members[i];
+                        if identity(&q)?.as_ref() != member.roots.first().map(|r| &r.identity)
+                            || !member.seal.matches(&q)?
+                        {
+                            return Err(ambiguous());
+                        }
+                        batch.members[i].cleanup_started = true;
+                        batch.persist(self.connection())?;
+                    }
                 }
+                let entry = &batch.members[i];
                 for (j, root) in entry.roots.iter().enumerate() {
                     let q = batch.slot(home, i, j);
                     let staged = identity(&q)?;
@@ -436,12 +470,18 @@ impl MetaDb {
                     };
                     batch.receipt.items[i].progress = state.into();
                     if problem.is_none() || manual {
-                        problem = Some((state, entry.ws_id.clone(), manual));
+                        problem = Some((state, batch.members[i].ws_id.clone(), manual));
                     }
                 }
             }
-            // If progress cannot be persisted, every slot can be inferred again from its identity.
-            batch.persist(self.connection())?;
+            // Never stop restoring the remaining original directories because
+            // a progress update failed. Persist the whole decision once more
+            // at the end. Slot identities also make a failed final write retryable.
+            if let Err(error) = batch.persist(self.connection())
+                && committed
+            {
+                return Err(error);
+            }
         }
         batch.receipt.problem = problem.as_ref().map(|(why, ws, _)| format!("{ws}: {why}"));
         batch.receipt.status = match problem {

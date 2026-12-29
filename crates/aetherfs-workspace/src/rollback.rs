@@ -42,6 +42,8 @@ struct RestorePlan {
 pub struct RollbackReceipt {
     pub op_id: String,
     pub phase: JournalPhase,
+    pub committed: bool,
+    pub preserved: Option<std::path::PathBuf>,
     pub target_snapshot_id: String,
     pub previous_head_snapshot_id: Option<String>,
     pub safety_snapshot_id: Option<String>,
@@ -57,6 +59,32 @@ fn refuse(code: &'static str, msg: &str) -> WorkspaceError {
 type Key = (String, String);
 type Contents = (String, i64, Option<String>, Option<String>);
 type Manifest = BTreeMap<Key, Contents>;
+
+fn git_roots(entries: &[SnapshotEntry]) -> BTreeSet<String> {
+    entries
+        .iter()
+        .filter(|e| e.scope == "work" && e.kind == "file")
+        .filter_map(|e| match e.rel_path.as_str() {
+            ".git/HEAD" => Some(".".to_owned()),
+            name => name.strip_suffix("/.git/HEAD").map(str::to_owned),
+        })
+        .collect()
+}
+
+fn branch(dir: &Path) -> Result<String, WorkspaceError> {
+    if !dir
+        .join(".git/HEAD")
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file())
+    {
+        return Err(refuse(
+            "MISSING_REPOSITORY",
+            "A bound repository is missing its Git HEAD",
+        ));
+    }
+    run_git(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .or_else(|_| run_git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]))
+}
 
 fn sample(list: &mut Vec<String>, item: String) {
     if list.len() < SAMPLE {
@@ -108,7 +136,11 @@ impl WorkspaceManager {
             } else {
                 None
             };
+            let committed = j.phase.is_committed()
+                || (!j.phase.is_terminal() && self.store.db().rollback_committed(id, &j.op_id)?);
             receipts.push(RollbackReceipt {
+                committed,
+                preserved: j.preserved,
                 op_id: j.op_id,
                 phase: j.phase,
                 target_snapshot_id: p.target_snapshot_id,
@@ -191,16 +223,6 @@ impl WorkspaceManager {
                     .into(),
                 next_command: None,
             });
-        }
-        if self
-            .rollback_history(ws_id)?
-            .iter()
-            .any(|h| !h.phase.is_terminal())
-        {
-            return Err(refuse(
-                "ROLLBACK_PENDING",
-                "An interrupted rollback still needs repair",
-            ));
         }
         let target = self.complete_entries(target_snap_id)?;
         self.validate_asset_entries(&self.store.db().snapshot_assets(target_snap_id)?, &target)?;
@@ -285,15 +307,39 @@ impl WorkspaceManager {
         let mut ignored = Vec::new();
         let mut untracked = Vec::new();
         if !cold && has_changes {
-            for repo in self.store.db().list_workspace_repos(ws_id)? {
-                let dir = safe_join_rel(&paths.work, &repo.rel_path)?;
-                let prefix = if repo.rel_path == "." {
+            let mut roots: BTreeSet<_> = self
+                .store
+                .db()
+                .list_workspace_repos(ws_id)?
+                .into_iter()
+                .map(|r| r.rel_path)
+                .collect();
+            roots.extend(git_roots(&current));
+            for rel in roots {
+                let dir = safe_join_rel(&paths.work, &rel)?;
+                // A deliberately removed child repository is a recoverable
+                // absence. A directory that lost only .git is ambiguous.
+                if rel != "."
+                    && dir
+                        .symlink_metadata()
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                {
+                    continue;
+                }
+                let prefix = if rel == "." {
                     String::new()
                 } else {
-                    format!("{}/", repo.rel_path)
+                    format!("{rel}/")
                 };
-                if !dir.join(".git").is_dir() {
-                    continue;
+                if !dir
+                    .join(".git")
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_dir())
+                {
+                    return Err(refuse(
+                        "MISSING_REPOSITORY",
+                        "A bound repository cannot be restored from the current directory",
+                    ));
                 }
                 let status = verified_git(
                     &dir,
@@ -342,14 +388,56 @@ impl WorkspaceManager {
     }
 
     pub(crate) fn verify_git_restore(&self, id: &str, work: &Path) -> Result<(), WorkspaceError> {
-        for item in self.git_entries(id)? {
-            let rel = Path::new(&item.rel_path);
-            if rel.ends_with(".git/HEAD") {
-                let root = rel.parent().and_then(Path::parent).unwrap();
-                run_git(
-                    &work.join(root),
-                    &["fsck", "--connectivity-only", "--no-dangling"],
-                )?;
+        let db = self.store.db();
+        let snap = db
+            .get_snapshot(id)?
+            .ok_or_else(|| WorkspaceError::NotFound(id.into()))?;
+        let mut workspace = self.get_workspace(&snap.ws_id)?;
+        let mut roots = git_roots(&self.git_entries(id)?);
+        roots.extend(
+            db.restore_binding(&mut workspace, id)?
+                .into_iter()
+                .map(|r| r.rel_path),
+        );
+        if workspace.mode == "git" {
+            roots.insert(".".into());
+        }
+        for root in roots {
+            let dir = safe_join_rel(work, &root)?;
+            if root != "."
+                && dir
+                    .symlink_metadata()
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            {
+                continue;
+            }
+            branch(&dir)?;
+            let args = ["fsck", "--connectivity-only", "--no-dangling"];
+            // An unborn branch can have an empty cached index tree not stored
+            // as an object yet. Verify the empty index independently and check
+            // all refs and objects without that cache extension.
+            if !crate::git_util::git_success(&dir, &["rev-parse", "--verify", "HEAD"])
+                && verified_git(&dir, &["ls-files", "--stage", "-z"])?.is_empty()
+            {
+                let temp = tempfile::Builder::new()
+                    .prefix("empty-index-")
+                    .tempdir_in(self.home().tmp_dir())?;
+                // fsck also inspects the worktree's default index even with
+                // GIT_INDEX_FILE. Move only the staged verification copy,
+                // never the live workspace, and restore the exact same inode.
+                let empty = dir.join(".git/index");
+                let saved = temp.path().join("index");
+                let present = empty.try_exists()?;
+                if present {
+                    fs::rename(&empty, &saved)?;
+                }
+                let verified = run_git(&dir, &args);
+                if present {
+                    fs::rename(&saved, &empty)?;
+                }
+                verified?;
+            } else {
+                run_git(&dir, &args)?;
             }
         }
         Ok(())
@@ -403,6 +491,16 @@ impl WorkspaceManager {
         let journals = self.store.journals()?;
 
         let mut journal = JournalEntry::new(JournalOp::Rollback, format!("rollback-{op_id}"));
+        journal.original_tree = Some(if ws.state == "active" {
+            aetherfs_cas::TreeSeal::active(
+                &current,
+                skip_scratch
+                    .then(|| aetherfs_cas::scratch_identity(&paths.work))
+                    .flatten(),
+            )?
+        } else {
+            aetherfs_cas::TreeSeal::archived()
+        });
         journal.target_path = Some(paths.root.clone());
         journal.db_table = Some("workspaces".into());
         journal.db_row_id = Some(ws_id.into());
@@ -527,13 +625,11 @@ impl WorkspaceManager {
                 .db()
                 .restore_binding(&mut updated, target_snap_id)?;
             if updated.mode == "git" {
-                updated.current_branch = Some(run_git(
-                    &paths.work,
-                    &["rev-parse", "--abbrev-ref", "HEAD"],
-                )?);
+                updated.current_branch = Some(branch(&paths.work)?);
             }
             updated.updated_at = now_rfc3339();
             observe("before-commit")?;
+            verify_source(&q_path)?;
             self.store.db().save_restored_workspace(
                 &updated,
                 scratch.as_deref(),
@@ -546,8 +642,17 @@ impl WorkspaceManager {
             && !self.store.db().rollback_committed(ws_id, &journal.op_id)?
         {
             if moved_old_root && q_path.exists() {
-                if paths.root.exists() {
-                    fs::rename(&paths.root, &staging_root)?;
+                if paths.root.symlink_metadata().is_ok() {
+                    let conflicts = q_path.with_extension("uncommitted");
+                    if conflicts.symlink_metadata().is_ok() {
+                        return Err(refuse(
+                            "ROLLBACK_PENDING",
+                            "An interrupted replacement already exists",
+                        ));
+                    }
+                    fs::rename(&paths.root, &conflicts)?;
+                    fsync_dir(&home.quarantine_dir())?;
+                    journal.preserved = Some(conflicts);
                 }
                 fs::rename(&q_path, &paths.root)?;
                 fsync_dir(&home.workspaces_dir())?;
@@ -561,9 +666,8 @@ impl WorkspaceManager {
         observe("committed")?;
         journal.phase = JournalPhase::Committed;
         journals.write(&mut journal)?;
-        if q_path.exists() {
-            remove_tree_force(&q_path)?;
-        }
+        journal.preserved =
+            aetherfs_cas::finish_saved_tree(&q_path, journal.original_tree.as_ref())?;
         fsync_dir(&home.quarantine_dir())?;
         self.refresh_index_md(ws_id)?;
         journal.phase = JournalPhase::Completed;
@@ -575,6 +679,7 @@ impl WorkspaceManager {
             previous_head_snapshot_id: previous_head,
             safety_snapshot_id,
             safety_created: preview.needs_safety_snapshot,
+            preserved: journal.preserved,
             entries_restored,
         })
     }

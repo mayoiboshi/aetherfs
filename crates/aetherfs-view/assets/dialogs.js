@@ -792,6 +792,7 @@ function removalEvidence(pf) {
   if (!pf) return "";
   const groups = new Map();
   const labels = {
+    inherited_ref:L("来源不再保留的引用","Inherited refs no longer retained by the source"),
     git_ref:L("仅在本区可达的提交或引用", "Local-only commits and refs"),
     stash:L("仅在本区的 Git 暂存栈", "Local Git stashes"),
     history_only:L("仅见于历史存档", "Only in local history"),
@@ -906,7 +907,7 @@ async function fetchProjectDeletion(m) {
   try {
     const check = await apiFetch("/api/projects/" + encodeURIComponent(m.projectId) + "/delete-preflight");
     if (state.modal !== m || m.request !== seq) return;
-    if (check.project_id !== m.projectId || !check.confirmation) throw new Error(L("项目范围已变，请重试。","Project scope changed. Retry."));
+    if (check.project_id !== m.projectId || !check.delete_workspaces) throw new Error(L("项目范围已变，请重试。","Project scope changed. Retry."));
     m.preflight = check;
     m.wsCount = check.workspaces.length;
     m.busyConflict = check.busy;
@@ -1479,6 +1480,8 @@ function renderModalInner(root, m) {
         '<div class="alert-title">' + esc(L("工作区正在使用中，暂时不能删除", "Workspace is currently in use")) + "</div>" +
         '<div style="font-size:12px;margin-top:4px;line-height:1.6">' + esc(L("有托管会话或后台操作正在使用此工作区，请等待运行结束后再删除。", "A managed session or operation is using this workspace. Please wait until it finishes.")) +
         (sessInfo ? '<div style="margin-top:4px">' + esc(sessInfo) + "</div>" : "") + "</div></div></div>";
+    } else if (pf?.verification_complete === false) {
+      body += '<p role="alert">'+esc(L("未能完整核对工作区，已停止删除。请先处理不可读取的路径，或复水后重试。","Incomplete scan. Check unreadable paths or rehydrate before retrying."))+'</p>'+removalEvidence(pf);
     } else if (isForceState) {
       const itemsHtml = removalEvidence(pf);
       body += '<div class="alert alert-amber" style="margin-bottom:10px"><div class="alert-body">' +
@@ -1536,6 +1539,8 @@ function renderModalInner(root, m) {
       if (m.stale) body += '<p role="alert">' + esc(L("项目范围或内容已变化，请重新核对。","The scope or contents changed. Review again.")) + '</p>';
       if (m.preflightLoading) body += '<p role="status">' + esc(L("正在逐个核对工作区…", "Checking each workspace…")) + '</p>';
       if (m.preflight?.asset_count) body += '<p role="alert">' + esc(L("项目仍有共享素材，不能删除。","This project still owns shared assets.")) + '</p>';
+      if (m.preflight?.repositories?.length) body += '<p>'+esc(L("将移除的仓库登记 ","Repository registrations to remove ")+m.preflight.repositories.map(r=>r.rel_path).join(", "))+'</p>';
+      if (m.preflight?.workspaces?.some(w=>!w.verification_complete)) body += '<p role="alert">'+esc(L("部分工作区未完整核验，请先检查这些目录。","Review incomplete scans before removal."))+'</p>';
       for (const w of m.preflight?.workspaces || []) {
         body += '<section class="retention-scope"><strong>' + esc(w.name) + '</strong> · <code>' + esc(w.ws_id) + '</code><p class="muted">' +
           esc(w.snapshot_count + L(" 个存档 · ", " checkpoints · ") + w.delivery_count + L(" 个定稿", " deliveries") +

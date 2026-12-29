@@ -83,11 +83,14 @@ function recoveryFor(ws, count) {
   const pending = state.recovery = { key, latest: null };
   apiFetch("/api/workspaces/" + encodeURIComponent(ws.ws_id) + "/rollbacks").then(data => {
     if (state.recovery !== pending || data.ws_id !== ws.ws_id || !loadedWorkspace(ws.ws_id)) return;
-    const last = (data.rollbacks || []).find(e=>e.phase==="completed" && e.safety_snapshot_id);
+    const entries=data.rollbacks || [];
+    pending.conflict=entries.find(e=>e.preserved);
+    pending.interrupted=entries.find(e=>e.phase==="committed" || e.phase==="started" || e.phase==="prepared");
+    const last = entries.find(e=>e.phase==="completed" && e.safety_snapshot_id);
     if (last && last.target_snapshot_id === ws.head_snapshot_id) {
       pending.latest = last;
-      if (state.activeTab === "history" && !state.modal) refreshCurrentView();
     }
+    if ((pending.latest || pending.interrupted || pending.conflict) && state.activeTab === "history" && !state.modal) refreshCurrentView();
   }).catch(() => { if (state.recovery===pending) state.recovery=null; });
   return null;
 }
@@ -124,6 +127,10 @@ async function confirmRollback() {
   state.recovery=null;
   closeModal({clearStack:true});
   await selectWorkspace(m.wsId,{tab:"history"});
+  if (result.preserved) {
+    toast(L("已保留冲突副本，请查看历史。","Conflicting files were preserved. See History."),"error");
+    return;
+  }
   if (state.selectedWsId===m.wsId) toast(result.safety_snapshot_id
     ? L("已恢复，回滚前版本已保留","Restored. The previous version is saved.")
     : L("已恢复存档点","Checkpoint restored"),"success");
@@ -175,6 +182,10 @@ function renderHistoryTab() {
       : "");
 
   const lastRestore = snaps.length && recoveryFor(d.workspace, snaps.length);
+  if (state.recovery?.interrupted) listHtml+='<p role="alert">'+esc(state.recovery.interrupted.committed ?
+    L("回滚已提交，需运行 afs repair 完成清理。","Rollback committed. Run afs repair to finish cleanup.") :
+    L("回滚尚未提交，请先运行 afs repair。","Rollback interrupted before commit. Run afs repair first."))+'</p>';
+  if (state.recovery?.conflict) listHtml+='<p role="alert" style="overflow-wrap:anywhere">'+esc(L("另存的冲突副本 ","Retained conflicting files ")+formatHomeDisplayPath(state.recovery.conflict.preserved))+'</p>';
   if (lastRestore && snaps.some(s=>s.snap_id===lastRestore.safety_snapshot_id)) {
     listHtml += '<div class="tl-actions retention-scope"><span class="muted">'+esc(L("回滚前的工作已保留","Previous state saved"))+'</span>'+
       '<button class="btn btn-sm" data-undo-snap="'+esc(lastRestore.safety_snapshot_id)+'">'+esc(L("恢复回滚前版本","Restore pre-rollback version"))+'</button></div>';

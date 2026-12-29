@@ -12,6 +12,8 @@ mod gc;
 mod home;
 mod journal;
 mod project_deletion;
+mod tree;
+pub use tree::{scan_tree,scratch_identity,TreeSeal};
 pub use project_deletion::{BatchReceipt, BatchStatus, DeletionBatch, DeletionMember};
 
 pub use cas::{CasStore, hash_bytes, hash_file, parse_env_blob_ref, validate_hash};
@@ -25,7 +27,7 @@ pub use env_base::{DetectedLockfile, detect_lockfile};
 pub use error::CasError;
 pub use gc::{GcReport, StorageStats};
 pub use home::AetherHome;
-pub use journal::{DeliveryFileIdentity, compensate_delivery, JournalEntry, JournalOp, JournalPhase, JournalStore, RepairReport};
+pub use journal::{finish_saved_tree, DeliveryFileIdentity, compensate_delivery, JournalEntry, JournalOp, JournalPhase, JournalStore, RepairReport};
 
 #[cfg(test)]
 mod tests;

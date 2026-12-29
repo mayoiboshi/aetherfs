@@ -41,6 +41,17 @@ impl WorkspaceManager {
         self.store.home()
     }
 
+    pub(crate) fn check_pending_rollback(&self,id:&str)->Result<(),WorkspaceError>{
+        if self.store.journals()?.pending_rollback(id)? {
+            return Err(WorkspaceError::PolicyRefusal {
+                code:"ROLLBACK_PENDING",message:"Workspace has an interrupted rollback".into(),
+                recovery:"Review the rollback receipt and run afs repair before writing".into(),
+                next_command:Some(format!("afs rollback --ws {id} --history --json")),
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_pending_deletion(&self, project:&str)->Result<(),WorkspaceError> {
         if self.store.db().unfinished_project_deletion(project)? {
             return Err(WorkspaceError::PolicyRefusal{
@@ -61,9 +72,6 @@ impl WorkspaceManager {
         }
         let paths = self.workspace_paths(ws_id)?;
         let path = self.home().workspaces_dir().join(format!(".{ws_id}.lock"));
-        if !paths.root.is_dir() {
-            return Err(WorkspaceError::NotFound(format!("workspace {ws_id}")));
-        }
         let lease = aetherfs_apfs::try_operation_lock(&path, exclusive).map_err(|e| {
             if e.kind() == std::io::ErrorKind::WouldBlock {
                 WorkspaceError::PolicyRefusal {
@@ -76,6 +84,10 @@ impl WorkspaceManager {
                 WorkspaceError::Io(e)
             }
         })?;
+        self.check_pending_rollback(ws_id)?;
+        if !paths.root.is_dir() {
+            return Err(WorkspaceError::NotFound(format!("workspace {ws_id}")));
+        }
         Ok((maintenance, lease))
     }
 

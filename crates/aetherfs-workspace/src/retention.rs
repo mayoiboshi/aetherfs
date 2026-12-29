@@ -125,116 +125,157 @@ impl RepoImport {
     }
 }
 
-/// Check an independent local repository, never object existence alone.
-/// Tags carrying an annotation must be retained as objects, not just peeled.
-fn retained_in(path: &Path, object: &str) -> bool {
-    if !path.is_absolute()
-        || identity(path).is_none()
-        || path
-            .join(".git/objects/info/alternates")
-            .try_exists()
-            .unwrap_or(true)
-        || path.join(".git/commondir").try_exists().unwrap_or(true)
-    {
-        return false;
-    }
-    let Ok(kind) = verified_git(path, &["cat-file", "-t", object]) else {
-        return false;
-    };
-    let selection = if kind.trim() == "commit" {
-        "--contains"
-    } else {
-        "--points-at"
-    };
-    verified_git(
-        path,
-        &[
-            "for-each-ref",
-            selection,
-            object,
-            "--format=%(refname)",
-            "refs/heads",
-            "refs/tags",
-        ],
-    )
-    .is_ok_and(|s| !s.is_empty())
+/// One observation per independent source and deletion check. Traverse
+/// commit ancestry at most once, even when many snapshots share a reflog.
+#[derive(Default)]
+pub(crate) struct Sources(BTreeMap<std::path::PathBuf, Evidence>);
+
+struct Evidence {
+    direct: BTreeSet<String>,
+    stashes: BTreeSet<String>,
+    history: Option<BTreeSet<String>>,
 }
 
-pub(crate) fn check_refs(
-    dir: &Path,
-    rel: &str,
-    base: &str,
-    imported: Option<&RepoImport>,
-    binding: Option<&WorkspaceRepoRecord>,
-    data: &Path,
-) -> Result<Vec<RetentionRisk>, WorkspaceError> {
-    let live = GitRefs::read(dir)?;
-    let imported = imported.filter(|import| import.base == base);
-    let origin = binding.and_then(|record| {
-        let p = Path::new(&record.origin_path);
-        let canonical = p.canonicalize().ok()?;
-        if canonical.starts_with(data) || canonical == dir || !p.is_absolute() {
-            return None;
-        }
-        let id = identity(p)?;
-        if let Some(old) = imported
-            && old.origin != Some(id)
+impl Evidence {
+    fn read(path: &Path) -> Result<Self, WorkspaceError> {
+        if !path.is_absolute()
+            || identity(path).is_none()
+            || path.join(".git/objects/info/alternates").try_exists()?
+            || path.join(".git/commondir").try_exists()?
         {
-            return None;
+            return Err(WorkspaceError::GitFailed(
+                "No independent Git source".into(),
+            ));
         }
-        Some(canonical)
-    });
-    let mut known = BTreeSet::new();
-    if !base.is_empty() {
-        let found = verified_git(
-            dir,
+        let listing = verified_git(
+            path,
             &[
-                "rev-parse",
-                "--verify",
-                &format!("{}^{{commit}}", oid(base)?),
+                "for-each-ref",
+                "--format=%(objectname)%00%(objecttype)",
+                "refs/heads",
+                "refs/tags",
             ],
         )?;
-        if found.trim() != base {
-            return Err(WorkspaceError::GitFailed("Unknown baseline".into()));
-        }
-        known.insert(base.to_owned());
+        let direct = listing
+            .lines()
+            .map(|s| oid(s.split('\0').next().unwrap_or("")))
+            .collect::<Result<_, _>>()?;
+        let stashes = verified_git(path, &["stash", "list", "--format=%H"])?
+            .lines()
+            .map(oid)
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            direct,
+            stashes,
+            history: None,
+        })
     }
-    if let Some(previous) = imported {
-        known.extend(previous.original.refs.values().cloned());
-        known.extend(previous.original.log.iter().cloned());
+
+    fn contains(&mut self, path: &Path, object: &str) -> bool {
+        if self.direct.contains(object) || self.stashes.contains(object) {
+            return true;
+        }
+        // Only branch/tag ancestry, not unreachable objects, reflogs or remote guesses.
+        self.history
+            .get_or_insert_with(|| {
+                verified_git(path, &["rev-list", "--branches", "--tags"])
+                    .map(|list| list.lines().map(str::to_owned).collect())
+                    .unwrap_or_default()
+            })
+            .contains(object)
     }
-    let mut risks = Vec::new();
-    // Report the useful branch/tag or stash label rather than duplicating
-    // HEAD, refs/stash and reflog aliases for the very same work.
-    let mut review = |name: &str, hash: &str| {
-        if !known.insert(hash.to_owned()) {
-            return;
-        }
-        if origin.as_ref().is_some_and(|p| retained_in(p, hash)) {
-            return;
-        }
-        let kind = if name.starts_with("stash@") {
-            "stash"
+}
+
+impl Sources {
+    pub(crate) fn check_refs(
+        &mut self,
+        dir: &Path,
+        rel: &str,
+        base: &str,
+        imported: Option<&RepoImport>,
+        binding: Option<&WorkspaceRepoRecord>,
+        data: &Path,
+    ) -> Result<Vec<RetentionRisk>, WorkspaceError> {
+        let live = GitRefs::read(dir)?;
+        let imported = imported.filter(|import| import.base == base);
+        let origin = binding.and_then(|record| {
+            let p = Path::new(&record.origin_path);
+            let canonical = p.canonicalize().ok()?;
+            if canonical.starts_with(data) || canonical == dir || !p.is_absolute() {
+                return None;
+            }
+            let id = identity(p)?;
+            if let Some(old) = imported
+                && old.origin != Some(id)
+            {
+                return None;
+            }
+            Some(canonical)
+        });
+        let mut proof = if let Some(path) = &origin {
+            if !self.0.contains_key(path) {
+                self.0.insert(path.clone(), Evidence::read(path)?);
+            }
+            self.0.get_mut(path).map(|e| (path, e))
         } else {
-            "git_ref"
+            None
         };
-        risks.push(RetentionRisk::local(
-            kind,
-            Some(rel),
-            &format!("{name} ({})", &hash[..12]),
-            "preserve_git_history",
-        ));
-    };
-    for (name, hash) in &live.refs {
-        if name != "HEAD" && name != "refs/stash" {
+        let mut known = BTreeSet::new();
+        if !base.is_empty() {
+            let found = verified_git(
+                dir,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    &format!("{}^{{commit}}", oid(base)?),
+                ],
+            )?;
+            if found.trim() != base {
+                return Err(WorkspaceError::GitFailed("Unknown baseline".into()));
+            }
+        }
+        let mut risks = Vec::new();
+        // Report the useful branch/tag or stash label rather than duplicating
+        // HEAD, refs/stash and reflog aliases for the very same work.
+        let mut review = |name: &str, hash: &str| {
+            if !known.insert(hash.to_owned()) {
+                return;
+            }
+            if proof
+                .as_mut()
+                .is_some_and(|(path, e)| e.contains(path, hash))
+            {
+                return;
+            }
+            let kind = if name.starts_with("stash@") {
+                "stash"
+            } else if imported.is_some_and(|i| i.original.refs.values().any(|h| h == hash)) {
+                "inherited_ref"
+            } else {
+                "git_ref"
+            };
+            risks.push(RetentionRisk::local(
+                kind,
+                Some(rel),
+                &format!("{name} ({})", &hash[..12]),
+                "preserve_git_history",
+            ));
+        };
+        for (name, hash) in &live.refs {
+            if name != "HEAD" && name != "refs/stash" {
+                review(name, hash);
+            }
+        }
+        for (name, hash) in &live.refs {
             review(name, hash);
         }
+        // Inherited historical log entries are not new work. Live inherited
+        // references above must still exist independently at removal time.
+        for hash in &live.log {
+            if !imported.is_some_and(|i| i.original.log.contains(hash)) {
+                review("reflog", hash);
+            }
+        }
+        Ok(risks)
     }
-    for (name, hash) in &live.refs {
-        review(name, hash);
-    }
-    for hash in &live.log {
-        review("reflog", hash);
-    }
-    Ok(risks)
 }

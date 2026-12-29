@@ -10,7 +10,7 @@ use aetherfs_cas::{JournalEntry, JournalOp, JournalPhase};
 use crate::RetentionRisk;
 use crate::git_util::{discover_git_repos, random_hex, safe_join_rel};
 use crate::project::normalize_repo_rel_path;
-use crate::retention::{RepoImport, check_refs};
+use crate::retention::{RepoImport, Sources};
 use crate::types::{
     DeleteProjectPreflight, DeleteProjectResult, DeleteWorkspacePreflight, DeleteWorkspaceResult,
 };
@@ -31,7 +31,7 @@ struct ImportBaseline {
 }
 
 fn confirm_current(expected: Option<&str>, actual: &str) -> Result<(), WorkspaceError> {
-    if expected.is_some_and(|token| token != actual) {
+    if expected.is_some_and(|token| token.is_empty() || token != actual) {
         return Err(WorkspaceError::PolicyRefusal {
             code: "DELETE_PREFLIGHT_STALE",
             message: "The reviewed contents or list of workspaces has changed".into(),
@@ -260,10 +260,25 @@ impl WorkspaceManager {
                 live.remove(&path);
             }
         }
+        let mut exported_dirs = BTreeSet::new();
+        for (name, sig) in &live {
+            if sig.starts_with("file:")
+                && let Some(sub) = name.strip_prefix("artifacts/")
+                && exports.contains(sub, sig.rsplit(':').next().unwrap_or_default())
+            {
+                exported_dirs.extend(Path::new(name).ancestors().skip(1).map(Path::to_owned));
+            }
+        }
         let mut changes = Vec::new();
         for (name, sig) in live {
             let prior = old.remove(&name);
             if prior.as_ref() != Some(&sig) {
+                if prior.is_none()
+                    && sig.starts_with("dir:")
+                    && exported_dirs.contains(Path::new(&name))
+                {
+                    continue;
+                }
                 if prior.is_none()
                     && let Some(sub) = name.strip_prefix("artifacts/")
                     && sig.starts_with("file:")
@@ -305,6 +320,8 @@ impl WorkspaceManager {
             }
         }
 
+        if !busy { self.check_pending_rollback(ws_id)?; }
+        let mut seal = None;
         let mut risks = Vec::new();
         let mut fingerprint = blake3::Hasher::new();
         fingerprint.update(&serde_json::to_vec(&ws)?);
@@ -325,6 +342,8 @@ impl WorkspaceManager {
         let mut unpublished_files = Vec::new();
 
         if ws.state == "active" && paths.work.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            // Establish the data boundary before invoking any slow history checks.
+            let observed = self.live_entries(ws_id);
             let exports = self.verified_exports(ws_id)?;
             let mounts = match self.check_live_assets(ws_id) {
                 Ok(assets) => assets
@@ -387,6 +406,7 @@ impl WorkspaceManager {
                 .db()
                 .workspace_baseline(ws_id)?
                 .and_then(|s| serde_json::from_str::<ImportBaseline>(&s).ok());
+            let mut sources = Sources::default();
             let mut dirty_repo_set = BTreeSet::new();
 
             for (rel, base_commit) in &repos {
@@ -447,22 +467,23 @@ impl WorkspaceManager {
                         }
                     }
                 }
-                let issues = check_refs(
-                    &repo_dir,
-                    rel,
-                    base_commit,
-                    imported,
-                    binding,
-                    self.home().root(),
-                )
-                .unwrap_or_else(|_| {
-                    vec![RetentionRisk::local(
-                        "unverifiable_git",
-                        Some(rel),
-                        ".git",
-                        "verify_repository",
-                    )]
-                });
+                let issues = sources
+                    .check_refs(
+                        &repo_dir,
+                        rel,
+                        base_commit,
+                        imported,
+                        binding,
+                        self.home().root(),
+                    )
+                    .unwrap_or_else(|_| {
+                        vec![RetentionRisk::local(
+                            "unverifiable_git",
+                            Some(rel),
+                            ".git",
+                            "verify_repository",
+                        )]
+                    });
                 for risk in issues {
                     unfrozen_commits.push(format!("{label} · {}", risk.path));
                     dirty_repo_set.insert(label.to_string());
@@ -486,14 +507,25 @@ impl WorkspaceManager {
                     "verify_files",
                 ))
             });
-            match self.live_entries(ws_id) {
+            match observed {
                 Ok(live) => {
                     // Bind every reviewed byte, including ignored paths beyond the sample limit.
-                    for entry in &live {
-                        fingerprint.update(&serde_json::to_vec(entry)?);
-                    }
+                    seal = Some(aetherfs_cas::TreeSeal::active(
+                        &live,
+                        removes_scratch
+                            .then(|| aetherfs_cas::scratch_identity(&paths.work))
+                            .flatten(),
+                    )?);
+                    fingerprint.update(&serde_json::to_vec(&seal)?);
                     if self
-                        .check_local_history(&ws, &live, baseline.as_ref(), &exports, &mut risks)
+                        .check_local_history(
+                            &ws,
+                            &live,
+                            baseline.as_ref(),
+                            &exports,
+                            &mut sources,
+                            &mut risks,
+                        )
                         .is_err()
                     {
                         risks.push(RetentionRisk::local(
@@ -517,6 +549,14 @@ impl WorkspaceManager {
                 }
             }
         } else {
+            if ws.state == "dehydrated"
+                && paths.root.is_dir()
+                && aetherfs_cas::TreeSeal::archived()
+                    .matches(&paths.root)
+                    .unwrap_or(false)
+            {
+                seal = Some(aetherfs_cas::TreeSeal::archived());
+            }
             risks.push(RetentionRisk::local(
                 "unavailable_workspace",
                 None,
@@ -551,7 +591,10 @@ impl WorkspaceManager {
             Some(ws.origin_path.clone())
         };
 
+        let verification_complete = seal.is_some();
         let mut check = DeleteWorkspacePreflight {
+            verification_complete,
+            seal,
             confirmation: String::new(),
             removes_scratch,
             risks,
@@ -562,8 +605,8 @@ impl WorkspaceManager {
             name: ws.name,
             state: ws.state,
             origin_path,
-            can_delete_directly: !busy && !has_unsaved,
-            requires_force: !busy && has_unsaved,
+            can_delete_directly: !busy && verification_complete && !has_unsaved,
+            requires_force: !busy && verification_complete && has_unsaved,
             busy,
             blocked_reason,
             dirty_repos,
@@ -578,7 +621,9 @@ impl WorkspaceManager {
             source_untouched: true,
         };
         fingerprint.update(&serde_json::to_vec(&check)?);
-        check.confirmation = fingerprint.finalize().to_hex().to_string();
+        if verification_complete && !busy {
+            check.confirmation = fingerprint.finalize().to_hex().to_string();
+        }
         Ok(check)
     }
 
@@ -587,7 +632,7 @@ impl WorkspaceManager {
         if check.busy {
             return Err(workspace_busy_error(id));
         }
-        if force || check.can_delete_directly {
+        if check.verification_complete && (force || check.can_delete_directly) {
             return Ok(());
         }
         let reasons: Vec<_> = check
@@ -626,6 +671,7 @@ impl WorkspaceManager {
                 WorkspaceError::Io(e)
             }
         })?;
+        self.check_pending_rollback(ws_id)?;
         Ok((maintenance, lease))
     }
 
@@ -647,10 +693,14 @@ impl WorkspaceManager {
         let check = self.deletion_check(ws_id, true)?;
         confirm_current(expected, &check.confirmation)?;
         Self::require_clean(&check, force)?;
-        self.delete_locked(ws_id)
+        self.delete_locked(ws_id, &check)
     }
 
-    fn delete_locked(&self, ws_id: &str) -> Result<DeleteWorkspaceResult, WorkspaceError> {
+    fn delete_locked(
+        &self,
+        ws_id: &str,
+        check: &DeleteWorkspacePreflight,
+    ) -> Result<DeleteWorkspaceResult, WorkspaceError> {
         let paths = self.workspace_paths(ws_id)?;
         let home = self.home().clone();
         let lock_file = home.workspaces_dir().join(format!(".{ws_id}.lock"));
@@ -680,6 +730,30 @@ impl WorkspaceManager {
         fsync_dir(&home.workspaces_dir())?;
         fsync_dir(&home.quarantine_dir())?;
 
+        if !moved
+            || !check
+                .seal
+                .as_ref()
+                .is_some_and(|seal| seal.matches(&q_path).unwrap_or(false))
+        {
+            if moved
+                && paths
+                    .root
+                    .symlink_metadata()
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            {
+                fs::rename(&q_path, &paths.root)?;
+                fsync_dir(&home.workspaces_dir())?;
+                journal.phase = JournalPhase::RolledBack;
+                journals.write(&mut journal)?;
+            }
+            return Err(WorkspaceError::PolicyRefusal {
+                code: "DELETE_PREFLIGHT_STALE",
+                message: "The workspace changed during removal".into(),
+                recovery: "Review the workspace and any pending repair before retrying.".into(),
+                next_command: None,
+            });
+        }
         let db = self.store.db();
         if let Err(err) = db.delete_workspace_recorded(ws_id, Some(&op_id))
             && !db.deletion_committed(ws_id, &op_id)?
@@ -764,12 +838,16 @@ impl WorkspaceManager {
             .map(|id| self.deletion_check(id, locked))
             .collect::<Result<Vec<_>, _>>()?;
         let busy = workspaces.iter().any(|w| w.busy);
+        let complete = workspaces.iter().all(|w| w.verification_complete);
         let mut report = DeleteProjectPreflight {
+            repositories: detail.repos.clone(),
+            delete_workspaces: true,
             project_id: detail.project.project_id.clone(),
             name: detail.project.name.clone(),
             asset_count: detail.assets.len(),
             busy,
-            requires_force: !busy
+            requires_force: complete
+                && !busy
                 && detail.assets.is_empty()
                 && workspaces.iter().any(|w| w.requires_force),
             can_delete_directly: detail.assets.is_empty()
@@ -777,8 +855,10 @@ impl WorkspaceManager {
             workspaces,
             confirmation: String::new(),
         };
-        report.confirmation =
-            aetherfs_cas::hash_bytes(&serde_json::to_vec(&(&detail.project, &report))?);
+        if complete && !busy && detail.assets.is_empty() {
+            report.confirmation =
+                aetherfs_cas::hash_bytes(&serde_json::to_vec(&(&detail.project, &report))?);
+        }
         Ok(report)
     }
 
@@ -836,7 +916,8 @@ impl WorkspaceManager {
             let home = self.home();
             let members = ids
                 .iter()
-                .map(|id| -> Result<_, WorkspaceError> {
+                .zip(&check.workspaces)
+                .map(|(id, preview)| -> Result<_, WorkspaceError> {
                     let mut paths = self.workspace_view_paths(id)?;
                     paths.extend(
                         db.list_delivery_ids_for_workspace(id)?
@@ -848,11 +929,20 @@ impl WorkspaceManager {
                         id,
                         paths,
                         crate::links::deletion_links(home, id),
+                        preview.seal.clone().ok_or_else(|| {
+                            WorkspaceError::UsageError("Incomplete removal preview".into())
+                        })?,
                     )?)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let batch_id = format!("del-project-{}", random_hex(12));
-            let mut batch = db.start_project_deletion(home, &batch_id, &detail.project, members)?;
+            let mut batch = db.start_project_deletion(
+                home,
+                &batch_id,
+                &detail.project,
+                detail.repos.clone(),
+                members,
+            )?;
             let attempted = (|| -> Result<(), aetherfs_cas::CasError> {
                 for i in 0..ids.len() {
                     observe("before-move", i)?;
@@ -864,8 +954,14 @@ impl WorkspaceManager {
                 observe("committed", ids.len())?;
                 Ok(())
             })();
-            let receipt =
-                db.resolve_project_deletion(home, &batch_id, |i| observe("cleanup", i))?;
+            let receipt = db
+                .resolve_project_deletion(home, &batch_id, |i| observe("cleanup", i))
+                .map_err(|e| WorkspaceError::PolicyRefusal {
+                    code: "PROJECT_DELETE_RECOVERY_PENDING",
+                    message: format!("Batch {batch_id} requires recovery: {e}"),
+                    recovery: "Check the durable decision before running afs repair.".into(),
+                    next_command: Some(format!("afs project deletions --id {batch_id}")),
+                })?;
             if !receipt.committed {
                 let restored = receipt.status == aetherfs_cas::BatchStatus::Restored;
                 return Err(WorkspaceError::PolicyRefusal {

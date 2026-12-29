@@ -123,6 +123,16 @@ fn cli_remove_dirty_refusal_force_and_project_delete() {
     let c1_root = PathBuf::from(w_c1["paths"]["root"].as_str().unwrap());
     let c2_root = PathBuf::from(w_c2["paths"]["root"].as_str().unwrap());
 
+    fs::write(c1_root.join("work/local-note"),"draft").unwrap();
+    let detach=afs_json(&home,&["project","delete",&pid2,"--dry-run"]);
+    assert!(detach.get("confirmation").is_none());
+    assert_eq!(detach["can_delete_directly"],true);
+    assert_eq!(detach["requires_force"],false);
+    assert_eq!(detach["detached_workspaces"].as_array().unwrap().len(),2);
+    let batch=afs_json(&home,&["project","delete",&pid2,"--dry-run","--delete-workspaces"]);
+    assert_eq!(batch["can_delete_directly"],false);
+    assert_eq!(batch["requires_force"],true);
+    assert_eq!(batch["confirmation"].as_str().unwrap().len(),64);
     let casc = afs_json(
         &home,
         &["project", "delete", &pid2, "--delete-workspaces", "--force"],

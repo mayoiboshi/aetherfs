@@ -278,3 +278,175 @@ fn restores_multiple_repos_staging_ignore_stashes_and_outputs_after_restart() {
     assert_eq!(fs::read(w.paths.outputs.join("result")).unwrap(), b"report");
     assert_eq!(mgr.store.db().list_workspace_repos(id).unwrap().len(), 2);
 }
+
+#[test]
+fn review_pending_swap_forbids_mutations_until_repair() {
+    let (_tmp, home, mgr) = setup();
+    let pid = mgr
+        .project_create(CreateProjectRequest {
+            name: "Guard".into(),
+            root_path: None,
+            description: None,
+            create_default_workspace: false,
+        })
+        .unwrap()
+        .project
+        .project_id;
+    let w = mgr
+        .spawn(SpawnRequest {
+            project_id: Some(pid.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let id = &w.workspace.ws_id;
+    let target = mgr.checkpoint(id, None).unwrap().snapshot.snap_id;
+    fs::write(w.paths.work.join("draft"), "new").unwrap();
+    let crash = catch_unwind(AssertUnwindSafe(|| {
+        mgr.execute_rollback(id, &target, None, |phase| {
+            assert_ne!(phase, "swapped");
+            Ok(())
+        })
+    }));
+    assert!(crash.is_err());
+    drop(mgr);
+    let mgr = WorkspaceManager::open(home).unwrap();
+    assert_eq!(
+        mgr.checkpoint(id, None).unwrap_err().error_code(),
+        "ROLLBACK_PENDING"
+    );
+    assert_eq!(
+        mgr.dehydrate(id).unwrap_err().error_code(),
+        "ROLLBACK_PENDING"
+    );
+    assert_eq!(
+        mgr.workspace_delete(id, true).unwrap_err().error_code(),
+        "ROLLBACK_PENDING"
+    );
+    assert_eq!(
+        mgr.project_delete(&pid, true, true)
+            .unwrap_err()
+            .error_code(),
+        "ROLLBACK_PENDING"
+    );
+    assert_eq!(mgr.store.repair().unwrap().restored, 1);
+    assert_eq!(fs::read(w.paths.work.join("draft")).unwrap(), b"new");
+    mgr.checkpoint(id, None).unwrap();
+}
+
+#[test]
+fn review_late_original_writer_is_never_discarded() {
+    use std::io::Write;
+    for moment in ["swapped", "committed"] {
+        let (_tmp, home, mgr) = setup();
+        let w = mgr.spawn(Default::default()).unwrap();
+        let id = &w.workspace.ws_id;
+        let file = w.paths.work.join("note");
+        fs::write(&file, b"target").unwrap();
+        let target = mgr.checkpoint(id, None).unwrap().snapshot.snap_id;
+        fs::write(&file, b"draft").unwrap();
+        let writer = fs::OpenOptions::new().append(true).open(&file).unwrap();
+        let result = mgr.execute_rollback(id, &target, None, |now| {
+            if now == moment {
+                (&writer).write_all(b"-late")?;
+                writer.sync_all()?;
+            }
+            Ok(())
+        });
+        drop(writer);
+        drop(mgr);
+        let mgr = WorkspaceManager::open(home.clone()).unwrap();
+        mgr.store.repair().unwrap();
+        mgr.store.gc(true, false).unwrap();
+        assert!(
+            walkdir::WalkDir::new(home.root())
+                .into_iter()
+                .flatten()
+                .any(|e| e.file_name() == "note"
+                    && fs::read(e.path()).is_ok_and(|v| v == b"draft-late")),
+            "{moment}: {result:?}"
+        );
+        if moment == "swapped" {
+            assert_eq!(fs::read(&file).unwrap(), b"draft-late");
+        }
+    }
+}
+
+#[test]
+fn review_failed_rollback_preserves_edits_in_the_new_tree() {
+    let (_tmp, home, mgr) = setup();
+    let w = mgr.spawn(Default::default()).unwrap();
+    let id = &w.workspace.ws_id;
+    let target = mgr.checkpoint(id, None).unwrap().snapshot.snap_id;
+    fs::write(w.paths.work.join("first"), "original").unwrap();
+    mgr.execute_rollback(id, &target, None, |now| {
+        if now == "before-commit" {
+            fs::write(w.paths.work.join("other"), "saved late")?;
+            return Err(std::io::Error::from_raw_os_error(28).into());
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(fs::read(w.paths.work.join("first")).unwrap(), b"original");
+    mgr.store.repair().unwrap();
+    mgr.store.gc(true, false).unwrap();
+    assert!(
+        walkdir::WalkDir::new(home.quarantine_dir())
+            .into_iter()
+            .flatten()
+            .any(|e| e.file_name() == "other" && fs::read(e.path()).unwrap() == b"saved late")
+    );
+}
+
+#[test]
+fn review_unborn_branch_restores_and_missing_binding_prevents_overwrite() {
+    for missing in [false, true] {
+        let (tmp, _, mgr) = setup();
+        let origin = tmp.path().join("git");
+        init_git_repo(&origin);
+        let w = mgr
+            .spawn(SpawnRequest {
+                source: SpawnSource::Git {
+                    repo_path: origin,
+                    rev: None,
+                },
+                ..Default::default()
+            })
+            .unwrap();
+        let id = &w.workspace.ws_id;
+        let dir = &w.paths.work;
+        let target = mgr.checkpoint(id, None).unwrap().snapshot.snap_id;
+        if missing {
+            fs::rename(dir.join(".git"), tmp.path().join("moved")).unwrap();
+        } else {
+            git(dir, &["switch", "--orphan", "draft"]);
+        }
+        fs::write(dir.join("draft"), "new").unwrap();
+        let result = mgr.rollback(id, &target);
+        if missing {
+            assert!(result.is_err());
+        } else {
+            let safe = result.unwrap().safety_snapshot_id.unwrap();
+            mgr.rollback(id, &safe).unwrap();
+            assert_eq!(git(dir, &["symbolic-ref", "--short", "HEAD"]), "draft");
+        }
+        assert_eq!(fs::read(dir.join("draft")).unwrap(), b"new");
+    }
+}
+
+#[test]
+fn review_manual_repo_preview_includes_staged_untracked_and_ignored() {
+    let (_tmp, _, mgr) = setup();
+    let w = mgr.spawn(Default::default()).unwrap();
+    let id = &w.workspace.ws_id;
+    let target = mgr.checkpoint(id, None).unwrap().snapshot.snap_id;
+    let repo = w.paths.work.join("repos/manual");
+    init_git_repo(&repo);
+    fs::write(repo.join("tracked.txt"), "new").unwrap();
+    git(&repo, &["add", "tracked.txt"]);
+    fs::write(repo.join(".gitignore"), "ignored\n").unwrap();
+    fs::write(repo.join("ignored"), "secret draft").unwrap();
+    let check = mgr.rollback_preview(id, &target).unwrap();
+    assert_eq!(check.staged, ["repos/manual/tracked.txt"]);
+    assert_eq!(check.ignored, ["repos/manual/ignored"]);
+    assert_eq!(check.untracked, ["repos/manual/.gitignore"]);
+}

@@ -92,6 +92,10 @@ pub struct RetentionRisk {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeleteWorkspacePreflight {
+    #[serde(skip)]
+    pub(crate) seal: Option<aetherfs_cas::TreeSeal>,
+    #[serde(default)]
+    pub verification_complete: bool,
     #[serde(default)]
     pub confirmation: String,
     #[serde(default)]
@@ -126,6 +130,8 @@ pub struct DeleteWorkspacePreflight {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeleteProjectPreflight {
+    pub repositories: Vec<aetherfs_cas::ProjectRepoRecord>,
+    pub delete_workspaces: bool,
     pub project_id: String,
     pub name: String,
     pub workspaces: Vec<DeleteWorkspacePreflight>,
@@ -306,6 +312,8 @@ pub struct RollbackResult {
     pub safety_snapshot_id: Option<String>,
     #[serde(default)]
     pub safety_created: bool,
+    #[serde(default)]
+    pub preserved:Option<PathBuf>,
     pub ws_id: String,
     pub restored_snapshot_id: String,
     pub previous_head_snapshot_id: Option<String>,

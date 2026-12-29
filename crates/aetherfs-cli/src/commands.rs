@@ -270,17 +270,23 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
             }
             ProjectCommand::Delete(del) => {
                 if del.dry_run {
+                    if !del.delete_workspaces {
+                        let detail=mgr.project_show(&del.project_id)?;
+                        let keep:Vec<_>=detail.workspaces.iter().map(|w|&w.ws_id).collect();
+                        let ok=detail.assets.is_empty();
+                        let text=format!("{} · keep {} workspaces · {} shared assets · {}\n",
+                            detail.project.name,keep.len(),detail.assets.len(),if ok {"detach only"}else{"blocked"});
+                        return Ok(CommandOutput::ok(json!({
+                            "delete_workspaces":false,"project_id":detail.project.project_id,
+                            "name":detail.project.name,"detached_workspaces":keep,"repositories":detail.repos,
+                            "asset_count":detail.assets.len(),"can_delete_directly":ok,"requires_force":false
+                        }),text));
+                    }
                     let check = mgr.project_delete_preflight(&del.project_id)?;
                     let mut text=format!("{} · {} · {} shared assets\n",check.name,check.project_id,check.asset_count);
-                    if del.delete_workspaces {
-                        for w in &check.workspaces { text.push_str(&removal_summary(w)); }
-                        text.push_str(&format!("Preview: {}\n",check.confirmation));
-                    } else {
-                        text.push_str(&format!("Only remove the grouping. Keep {} workspaces.\n",check.workspaces.len()));
-                    }
-                    let mut result = json!(check);
-                    result["delete_workspaces"] = json!(del.delete_workspaces);
-                    return Ok(CommandOutput::ok(result, text));
+                    for w in &check.workspaces { text.push_str(&removal_summary(w)); }
+                    if !check.confirmation.is_empty(){ text.push_str(&format!("Preview: {}\n",check.confirmation)); }
+                    return Ok(CommandOutput::ok(json!(check),text));
                 }
                 let res = mgr.project_delete_checked(
                     &del.project_id, del.delete_workspaces, del.force, del.confirm.as_deref()
@@ -400,7 +406,10 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                 let receipts = mgr.rollback_history(&args.ws)?;
                 let mut text = String::new();
                 for entry in &receipts {
-                    text.push_str(&format!("{} · {:?} · {} · safety {}\n",entry.updated_at,entry.phase,
+                    if let Some(saved)=&entry.preserved {
+                        text.push_str(&format!("Preserved conflicting files at {}\n",saved.display()));
+                    }
+                    text.push_str(&format!("{} · {:?} · committed={} · {} · safety {}\n",entry.updated_at,entry.phase,entry.committed,
                         entry.target_snapshot_id,entry.safety_snapshot_id.as_deref().unwrap_or("-")));
                 }
                 return Ok(CommandOutput::ok(json!({"ws_id":args.ws,"rollbacks":receipts}),text));
@@ -425,6 +434,9 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                 res.previous_head_snapshot_id.as_deref().unwrap_or("-"),
                 res.entries_restored
             );
+            if let Some(saved)=&res.preserved {
+                human.push_str(&format!("  Late edits retained at {}\n",saved.display()));
+            }
             if let Some(id)=&res.safety_snapshot_id {
                 human.push_str(&format!("  safety_snapshot: {id}\n  Restore: afs rollback --ws {} --to {id}\n",res.ws_id));
             }
@@ -898,6 +910,11 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
         }
         Command::Repair(args) => {
             let mut report = mgr.store().repair()?;
+            for id in &report.restored_rollback_ids {
+                if let Err(e)=mgr.workspace_guard(id,true).and_then(|_lease|mgr.refresh_index_md(id)) {
+                    report.warnings.push(format!("Refresh {id} index after recovery: {e}"));
+                }
+            }
             let mut migrated_total = 0usize;
             let mut head_upgraded = Vec::new();
             if args.migrate_legacy {

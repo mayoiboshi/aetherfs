@@ -2,7 +2,7 @@
 //! together. They cannot serve as one another's independent copy.
 use super::{ImportBaseline, PREFLIGHT_FILE_LIMIT};
 use crate::git_util::safe_join_rel;
-use crate::retention::check_refs;
+use crate::retention::Sources;
 use crate::{RetentionRisk, WorkspaceError, WorkspaceManager, WorkspacePaths};
 use aetherfs_cas::{SnapshotEntry, WorkspaceRecord};
 use std::collections::{BTreeMap, BTreeSet};
@@ -101,6 +101,7 @@ impl WorkspaceManager {
         current: &[SnapshotEntry],
         baseline: Option<&ImportBaseline>,
         exports: &Exports,
+        sources: &mut Sources,
         risks: &mut Vec<RetentionRisk>,
     ) -> Result<(), WorkspaceError> {
         let db = self.store.db();
@@ -124,7 +125,35 @@ impl WorkspaceManager {
             let mut record = ws.clone();
             let repos = db.restore_binding(&mut record, id)?;
             let mut git_changed = BTreeSet::new();
-            let mut missing = None;
+            let names = entries
+                .iter()
+                .filter(|e| e.scope == "work")
+                .map(|e| e.rel_path.as_str())
+                .collect::<BTreeSet<_>>();
+            // A removed path is itself a change, even if every remaining byte
+            // is identical. Compare ordinary imports and Git paths both ways.
+            let mut missing = baseline.and_then(|b| {
+                b.files
+                    .keys()
+                    .find(|name| {
+                        !names.contains(name.as_str())
+                            && !repos.iter().any(|r| {
+                                r.rel_path == "." || Path::new(name).starts_with(&r.rel_path)
+                            })
+                    })
+                    .map(|name| format!("removed work/{name}"))
+            });
+            for e in current
+                .iter()
+                .filter(|e| e.scope == "work" && !names.contains(e.rel_path.as_str()))
+            {
+                if let Some(r) = repos
+                    .iter()
+                    .find(|r| r.rel_path == "." || Path::new(&e.rel_path).starts_with(&r.rel_path))
+                {
+                    git_changed.insert(r.rel_path.clone());
+                }
+            }
             for e in &entries {
                 if e.kind == "dir"
                     || (e.scope == "work"
@@ -193,7 +222,7 @@ impl WorkspaceManager {
                 for repo in repos.iter().filter(|r| git_changed.contains(&r.rel_path)) {
                     let rel = &repo.rel_path;
                     let dir = safe_join_rel(&work, rel)?;
-                    let refs = check_refs(
+                    let refs = sources.check_refs(
                         &dir,
                         rel,
                         &repo.base_commit,
