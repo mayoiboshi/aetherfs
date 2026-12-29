@@ -67,7 +67,7 @@ impl BatchReceipt {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Identity {
+pub(crate) struct Identity {
     device: u64,
     inode: u64,
     created_ns: u64,
@@ -78,7 +78,7 @@ fn ambiguous() -> CasError {
         "Project deletion path has a different identity. Preserve both paths for review.".into(),
     )
 }
-fn identity(path: &Path) -> Result<Option<Identity>, CasError> {
+pub(crate) fn identity(path: &Path) -> Result<Option<Identity>, CasError> {
     match path.symlink_metadata() {
         Ok(m) => {
             let birth = m

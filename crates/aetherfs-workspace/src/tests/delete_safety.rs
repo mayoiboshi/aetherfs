@@ -884,3 +884,64 @@ fn second_review_local_git_notes_in_a_protection_point_are_preserved(){
     assert!(check.risks.iter().any(|r|r.kind=="history_only"&&r.path.contains(&safety)));
     assert!(mgr.workspace_delete(id,false).is_err());
 }
+
+#[test]
+fn local_git_configuration_and_description_do_not_disappear_with_a_clean_checkout(){
+    let (tmp,_,mgr)=setup();
+    let origin=tmp.path().join("source");
+    init_git_repo(&origin);
+    let w=spawn_git_ws(&mgr,&origin,None);
+    let id=&w.workspace.ws_id;
+    let target=mgr.checkpoint(id,None).unwrap().snapshot.snap_id;
+    git(&w.paths.work,&["config","--local","branch.main.description","local design notes"]);
+    let check=mgr.workspace_delete_preflight(id).unwrap();
+    assert!(check.risks.iter().any(|r|r.path==".git/config"));
+    assert!(!serde_json::to_string(&check).unwrap().contains("local design notes"));
+    let safety=mgr.rollback(id,&target).unwrap().safety_snapshot_id.unwrap();
+    assert!(mgr.workspace_delete_preflight(id).unwrap().risks.iter()
+        .any(|r|r.kind=="history_only"&&r.path.contains(&safety)));
+}
+
+#[test]
+fn temporarily_inaccessible_quarantine_keeps_a_pending_delete_recoverable(){
+    let (_tmp,home,mgr)=setup();
+    let w=mgr.spawn(Default::default()).unwrap();
+    let id=&w.workspace.ws_id;
+    let q=home.quarantine_dir().join("del-ws-moved");
+    let mut j=JournalEntry::new(JournalOp::DeleteWorkspace,"del-ws-moved");
+    j.phase=JournalPhase::Prepared;
+    j.db_row_id=Some(id.clone());
+    j.target_path=Some(w.paths.root.clone());
+    j.quarantine_path=Some(q.clone());
+    j.pin_original(&w.paths.root).unwrap();
+    let store=mgr.store.journals().unwrap();
+    store.write(&mut j).unwrap();
+    fs::rename(&w.paths.root,&q).unwrap();
+    fs::set_permissions(home.quarantine_dir(),fs::Permissions::from_mode(0o000)).unwrap();
+    let result=mgr.store.repair();
+    fs::set_permissions(home.quarantine_dir(),fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!result.unwrap().errors.is_empty());
+    assert_eq!(store.read(&j.op_id).unwrap().unwrap().phase,JournalPhase::Prepared);
+    assert_eq!(mgr.store.repair().unwrap().restored,1);
+    assert!(w.paths.work.is_dir());
+    assert_eq!(mgr.store.repair().unwrap().restored,0);
+}
+
+#[test]
+fn sidecar_cleanup_does_not_claim_success_on_permission_failures(){
+    let (_tmp,home,mgr)=setup();
+    let w=mgr.spawn(Default::default()).unwrap();
+    let id=&w.workspace.ws_id;
+    let view=home.views_dir().join(format!("{id}-code"));
+    fs::create_dir(&view).unwrap();
+    fs::set_permissions(home.views_dir(),fs::Permissions::from_mode(0o500)).unwrap();
+    let removed=mgr.workspace_delete(id,false);
+    let attempted=mgr.store.repair();
+    fs::set_permissions(home.views_dir(),fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(removed.unwrap_err().error_code(),"WORKSPACE_DELETE_COMMITTED");
+    assert!(!attempted.unwrap().errors.is_empty());
+    assert!(view.exists());
+    assert_eq!(mgr.store.repair().unwrap().completed,1);
+    assert!(!view.exists());
+    assert_eq!(mgr.store.repair().unwrap().completed,0);
+}

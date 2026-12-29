@@ -154,6 +154,14 @@ fn repair_reports_unresolved_errors_to_people_and_scripts() {
     assert_eq!(out.status.code(),Some(3));
     let data:Value=serde_json::from_slice(&out.stdout).unwrap();
     assert!(!data["errors"].as_array().unwrap().is_empty());
+    for args in [vec!["repair","--json-errors"],vec!["repair","--json","--json-errors"]] {
+        let receipt=afs(&home,&args);
+        assert_eq!(receipt.status.code(),Some(3));
+        let body:Value=serde_json::from_slice(&receipt.stdout).unwrap();
+        assert_eq!(body["error"]["code"],"REPAIR_INCOMPLETE");
+        assert_eq!(body["exit_code"],3);
+        assert!(!body["errors"].as_array().unwrap().is_empty());
+    }
     let human=afs(&home,&["repair"]);
     assert_eq!(human.status.code(),Some(3));
     let human=String::from_utf8_lossy(&human.stdout);

@@ -1004,7 +1004,20 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|| "-".into())
             ));
-            Ok(CommandOutput::with_exit(report_json, human,if report.errors.is_empty(){0}else{3}))
+            if !report.errors.is_empty() && cli.json_errors {
+                report_json["ok"]=json!(false);
+                report_json["exit_code"]=json!(3);
+                report_json["error"]=json!({
+                    "code":"REPAIR_INCOMPLETE","category":"policy",
+                    "message":report.errors.join("\n"),
+                    "recovery":"Keep the recorded paths. Resolve the reported conflicts before retrying repair.",
+                    "next_command":"afs project deletions --pending --json"
+                });
+                let mut output=CommandOutput::with_exit(report_json,human,3);
+                output.error_receipt=Some(output.payload.clone());
+                return Ok(output);
+            }
+            Ok(CommandOutput::with_exit(report_json,human,if report.errors.is_empty(){0}else{3}))
         }
         Command::Config(args) => cmd_config(&mgr, args),
     }

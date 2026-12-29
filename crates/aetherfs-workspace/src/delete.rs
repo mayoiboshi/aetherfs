@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-use aetherfs_apfs::{fsync_dir, remove_tree_force, try_operation_lock};
+use aetherfs_apfs::{fsync_dir, try_operation_lock};
 use aetherfs_cas::{JournalEntry, JournalOp, JournalPhase};
 
 use crate::RetentionRisk;
@@ -86,7 +86,12 @@ impl Copies {
                 || !(sub.starts_with("hooks/")
                     || matches!(
                         sub,
-                        "info/exclude" | "info/attributes" | "info/sparse-checkout"
+                        "config"
+                            | "config.worktree"
+                            | "description"
+                            | "info/exclude"
+                            | "info/attributes"
+                            | "info/sparse-checkout"
                     ))
             {
                 continue;
@@ -897,6 +902,15 @@ impl WorkspaceManager {
         let op_id = format!("del-ws-{ws_id}-{}", random_hex(8));
         let q_path = home.quarantine_dir().join(&op_id);
         let mut journal = JournalEntry::new(JournalOp::DeleteWorkspace, &op_id);
+        journal.pin_original(&paths.root)?;
+        journal.pin_sidecars(
+            view_paths.into_iter().chain(
+                delivery_ids
+                    .iter()
+                    .filter(|d| is_safe_id(d))
+                    .map(|d| home.delivery_dir(d)),
+            ),
+        )?;
         journal.original_tree = check.seal.clone();
         journal.target_path = Some(paths.root.clone());
         journal.quarantine_path = Some(q_path.clone());
@@ -964,26 +978,7 @@ impl WorkspaceManager {
                 fsync_dir(&home.quarantine_dir())?;
             }
 
-            for delivery_id in &delivery_ids {
-                if is_safe_id(delivery_id) {
-                    remove_tree_force(&home.delivery_dir(delivery_id))?;
-                }
-            }
-            if home.deliveries_dir().exists() {
-                fsync_dir(&home.deliveries_dir())?;
-            }
-
-            let mut removed_views = 0usize;
-            for view_path in &view_paths {
-                if view_path.symlink_metadata().is_ok() {
-                    remove_tree_force(view_path)?;
-                    removed_views += 1;
-                }
-            }
-            if home.views_dir().exists() {
-                fsync_dir(&home.views_dir())?;
-            }
-
+            let removed_views = journal.cleanup_sidecars(&home)?;
             journal.phase = JournalPhase::Completed;
             journals.write(&mut journal)?;
             Ok(removed_views)

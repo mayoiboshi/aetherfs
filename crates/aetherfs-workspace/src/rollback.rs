@@ -71,6 +71,14 @@ fn git_roots(entries: &[SnapshotEntry]) -> BTreeSet<String> {
         .collect()
 }
 
+fn entry_exists(path: &Path) -> Result<bool, WorkspaceError> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(WorkspaceError::Io(e)),
+    }
+}
+
 fn branch(dir: &Path) -> Result<String, WorkspaceError> {
     if !dir
         .join(".git/HEAD")
@@ -501,6 +509,7 @@ impl WorkspaceManager {
         } else {
             aetherfs_cas::TreeSeal::archived()
         });
+        journal.pin_original(&paths.root)?;
         journal.target_path = Some(paths.root.clone());
         journal.db_table = Some("workspaces".into());
         journal.db_row_id = Some(ws_id.into());
@@ -607,12 +616,13 @@ impl WorkspaceManager {
                 Ok(())
             };
             verify_source(&paths.root)?;
-            if paths.root.exists() {
-                fs::rename(&paths.root, &q_path)?;
-                moved_old_root = true;
-                observe("quarantined")?;
-                verify_source(&q_path)?;
+            if !journal.original_at(&paths.root)? {
+                return Err(refuse("WORKSPACE_CHANGED", "Workspace disappeared"));
             }
+            fs::rename(&paths.root, &q_path)?;
+            moved_old_root = true;
+            observe("quarantined")?;
+            verify_source(&q_path)?;
             fs::rename(&staging_root, &paths.root)?;
             observe("swapped")?;
             fsync_dir(&home.workspaces_dir())?;
@@ -641,10 +651,16 @@ impl WorkspaceManager {
         if let Err(e) = swap_result
             && !self.store.db().rollback_committed(ws_id, &journal.op_id)?
         {
-            if moved_old_root && q_path.exists() {
-                if paths.root.symlink_metadata().is_ok() {
+            if moved_old_root {
+                if !journal.original_at(&q_path).unwrap_or(false) {
+                    return Err(refuse(
+                        "ROLLBACK_PENDING",
+                        "Cannot verify the original directory in quarantine",
+                    ));
+                }
+                if entry_exists(&paths.root)? {
                     let conflicts = q_path.with_extension("uncommitted");
-                    if conflicts.symlink_metadata().is_ok() {
+                    if entry_exists(&conflicts)? {
                         return Err(refuse(
                             "ROLLBACK_PENDING",
                             "An interrupted replacement already exists",

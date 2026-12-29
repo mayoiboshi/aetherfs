@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::CasError;
 use crate::db::{MetaDb, now_rfc3339};
 use crate::home::AetherHome;
+use crate::project_deletion::{identity,Identity};
 
 /// Operation type tracked by a crash-recovery journal.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +55,10 @@ pub struct JournalEntry {
     pub op_id: String,
     pub op: JournalOp,
     pub phase: JournalPhase,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    original_pin: Option<Identity>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    sidecars:Option<Vec<(PathBuf,Identity)>>,
     #[serde(default)]
     pub target_path: Option<PathBuf>,
     #[serde(default)]
@@ -75,12 +80,55 @@ pub struct JournalEntry {
 }
 
 impl JournalEntry {
+    pub fn pin_original(&mut self,path:&Path)->Result<(),CasError>{
+        self.original_pin=Some(identity(path)?.ok_or_else(||CasError::Journal("Original workspace is missing".into()))?);
+        Ok(())
+    }
+
+    /// Missing and inaccessible are different. A later replacement must
+    /// never satisfy the recovery condition for the original workspace.
+    pub fn original_at(&self,path:&Path)->Result<bool,CasError>{
+        let Some(observed)=identity(path)? else {return Ok(false);};
+        if self.original_pin.as_ref().is_some_and(|id|*id!=observed) ||
+            !path.symlink_metadata().map_err(|e|CasError::io(path,e))?.is_dir(){
+            return Err(CasError::Journal("Unexpected workspace identity. Review the retained paths.".into()));
+        }
+        Ok(true)
+    }
+
+    pub fn pin_sidecars(&mut self,paths:impl IntoIterator<Item=PathBuf>)->Result<(),CasError>{
+        let mut pins=Vec::new();
+        for path in paths {
+            if let Some(id)=identity(&path)?{pins.push((path,id));}
+        }
+        self.sidecars=Some(pins);
+        Ok(())
+    }
+
+    pub fn cleanup_sidecars(&self,home:&AetherHome)->Result<usize,CasError>{
+        let Some(paths)=&self.sidecars else{return cleanup_legacy_sidecars(home,self);};
+        let mut views=0;
+        for (path,expected) in paths {
+            let Some(found)=identity(path)? else{continue;};
+            let view=path.parent()==Some(home.views_dir().as_path());
+            if (!view && path.parent()!=Some(home.deliveries_dir().as_path())) || expected!=&found {
+                return Err(CasError::Journal("Retained sidecar changed identity. Inspect the original receipt.".into()));
+            }
+            remove_any(path)?;
+            if view {views+=1;}
+        }
+        fsync_dir(&home.views_dir())?;
+        fsync_dir(&home.deliveries_dir())?;
+        Ok(views)
+    }
+
     pub fn new(op: JournalOp, op_id: impl Into<String>) -> Self {
         let now = now_rfc3339();
         Self {
             op_id: op_id.into(),
             op,
             phase: JournalPhase::Started,
+            original_pin:None,sidecars:None,
             target_path: None,
             quarantine_path: None,
             temp_paths: Vec::new(),
@@ -273,29 +321,25 @@ fn is_safe_single_component(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-fn cleanup_delete_ws_sidecars(home: &AetherHome, entry: &JournalEntry) {
-    if let Some(detail) = entry.detail.as_deref() {
-        if let Ok(ids) = serde_json::from_str::<Vec<String>>(detail) {
-            for id in ids {
-                if is_safe_single_component(&id) {
-                    let _ = remove_tree_force(&home.delivery_dir(&id));
-                }
+fn cleanup_legacy_sidecars(home:&AetherHome,entry:&JournalEntry)->Result<usize,CasError>{
+    if let Some(raw)=&entry.detail {
+        for id in serde_json::from_str::<Vec<String>>(raw)?{
+            if !is_safe_single_component(&id){return Err(CasError::Journal("Invalid delivery id in deletion".into()));}
+            remove_any(&home.delivery_dir(&id))?;
+        }
+    }
+    let mut views=0;
+    if let Some(id)=entry.db_row_id.as_deref().filter(|id|is_safe_single_component(id)){
+        let folder=home.views_dir();
+        for item in fs::read_dir(&folder).map_err(|e|CasError::io(&folder,e))?{
+            let item=item.map_err(|e|CasError::io(&folder,e))?;
+            if item.file_name().to_string_lossy().starts_with(&format!("{id}-")){
+                remove_any(&item.path())?;
+                views+=1;
             }
         }
     }
-    if let Some(ws_id) = entry.db_row_id.as_deref() {
-        if is_safe_single_component(ws_id) {
-            let prefix = format!("{ws_id}-");
-            if let Ok(rd) = fs::read_dir(home.views_dir()) {
-                for item in rd.flatten() {
-                    let name = item.file_name().to_string_lossy().into_owned();
-                    if name.starts_with(&prefix) {
-                        let _ = remove_tree_force(&item.path());
-                    }
-                }
-            }
-        }
-    }
+    Ok(views)
 }
 
 /// Retain edits made through a file handle that outlived a directory swap.
@@ -315,9 +359,9 @@ pub fn finish_saved_tree(saved:&Path,original:Option<&crate::TreeSeal>)->Result<
 }
 
 fn preserve_replacement(root: &Path, saved: &Path, report: &mut RepairReport) -> Result<(), CasError> {
-    if root.symlink_metadata().is_ok() {
+    if identity(root)?.is_some() {
         let displaced = saved.with_extension("uncommitted");
-        if displaced.symlink_metadata().is_ok() {
+        if identity(&displaced)?.is_some() {
             return Err(CasError::Journal(format!("refusing to replace {}", displaced.display())));
         }
         restore_rename(root, &displaced)?;
@@ -397,13 +441,12 @@ pub(crate) fn repair_with_db(
                     report.restored_rollback_ids.push(id.to_owned());
                     entry.phase = JournalPhase::Completed;
                 } else {
-                    if saved.is_dir() {
+                    if entry.original_at(saved)? {
                         preserve_replacement(root, saved, &mut report)?;
-                    } else if !root.is_dir() {
-                        return Err(missing());
                     }
+                    if !entry.original_at(root)? {return Err(missing());}
                     let conflict=saved.with_extension("uncommitted");
-                    if conflict.symlink_metadata().is_ok(){
+                    if identity(&conflict)?.is_some(){
                         entry.preserved=Some(conflict);
                     }
                     entry.phase = JournalPhase::RolledBack;
@@ -705,16 +748,12 @@ pub(crate) fn repair_with_db(
                         entry.quarantine_path = matches.into_iter().next();
                         store.write(&mut entry)?;
                     }
-                    let q_exists = entry
-                        .quarantine_path
-                        .as_ref()
-                        .map(|p| p.exists())
-                        .unwrap_or(false);
-                    let t_exists = entry
-                        .target_path
-                        .as_ref()
-                        .map(|p| p.exists())
-                        .unwrap_or(false);
+                    let q_exists=entry.quarantine_path.as_deref().map(|p|entry.original_at(p)).transpose()?.unwrap_or(false);
+                    let target=entry.target_path.as_deref().ok_or_else(||CasError::Journal("Missing workspace path".into()))?;
+                    let t_exists=identity(target)?.is_some();
+                    if !q_exists && !entry.original_at(target)? {
+                        return Err(CasError::Journal("Neither original nor quarantined workspace could be verified".into()));
+                    }
                     if q_exists && !t_exists {
                         let q = entry.quarantine_path.as_ref().unwrap();
                         let t = entry.target_path.as_ref().ok_or_else(|| {
@@ -758,7 +797,7 @@ pub(crate) fn repair_with_db(
                         && entry.original_tree.is_none(){
                         db.delete_workspace(ws_id)?;
                     }
-                    cleanup_delete_ws_sidecars(home, &entry);
+                    entry.cleanup_sidecars(home)?;
                     if let Some(db) = db {
                         // Persist the fact before retiring the transaction marker.
                         entry.phase = JournalPhase::Committed;

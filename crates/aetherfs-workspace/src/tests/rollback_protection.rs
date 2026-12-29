@@ -501,6 +501,46 @@ fn second_review_committed_failure_is_reported_as_a_cleanup_issue() {
     let mgr = WorkspaceManager::open(home).unwrap();
     let receipt = mgr.rollback_history(id).unwrap().remove(0);
     assert!(receipt.committed && !receipt.phase.is_terminal());
-    assert_eq!(mgr.store.repair().unwrap().restored_rollback_ids, [id.clone()]);
+    assert_eq!(
+        mgr.store.repair().unwrap().restored_rollback_ids,
+        [id.clone()]
+    );
     assert!(mgr.rollback_history(id).unwrap()[0].phase.is_terminal());
+}
+
+#[test]
+fn permission_error_does_not_finalize_an_uncommitted_swap() {
+    for when in ["swapped", "before-commit"] {
+        let (_tmp, home, mgr) = setup();
+        let w = mgr.spawn(Default::default()).unwrap();
+        let id = &w.workspace.ws_id;
+        let file = w.paths.work.join("original");
+        let target = mgr.checkpoint(id, None).unwrap().snapshot.snap_id;
+        fs::write(&file, "draft").unwrap();
+        let quarantine = home.quarantine_dir();
+        let attempt = catch_unwind(AssertUnwindSafe(|| {
+            mgr.execute_rollback(id, &target, None, |phase| {
+                if phase == when {
+                    fs::set_permissions(&quarantine, fs::Permissions::from_mode(0o000)).unwrap();
+                    if when == "swapped" {
+                        panic!("synthetic interrupt");
+                    }
+                }
+                Ok(())
+            })
+        }));
+        let first = mgr.store.repair();
+        fs::set_permissions(&quarantine, fs::Permissions::from_mode(0o700)).unwrap();
+        if when == "before-commit" {
+            assert!(attempt.unwrap().is_err());
+        } else {
+            assert!(attempt.is_err());
+        }
+        assert!(!first.unwrap().errors.is_empty());
+        let receipt = mgr.rollback_history(id).unwrap().remove(0);
+        assert!(!receipt.phase.is_terminal());
+        assert_eq!(mgr.store.repair().unwrap().restored, 1);
+        assert_eq!(fs::read(file).unwrap(), b"draft");
+        assert_eq!(mgr.store.repair().unwrap().restored, 0);
+    }
 }
