@@ -317,7 +317,15 @@ async function main() {
     // A space measurement may finish after pointerdown or after capture.
     // Exercise the real request and preserve the active element in both cases.
     for (const [fromId,toId,started] of [[afsProject,orchard,false],[orchard,afsProject,true]]) {
-      const from=await title(fromId).boundingBox(),to=await title(toId).boundingBox()
+      // Read both rectangles in a single layout pass. WebKit can discard a
+      // handle between two separate boundingBox calls when a response arrives.
+      await title(fromId).scrollIntoViewIfNeeded()
+      const [from,to]=await page.evaluate(ids=>ids.map(id=>{
+        const el=document.querySelector('[data-project-toggle="'+id+'"]')
+        const {x,y,width,height}=el.getBoundingClientRect()
+        return {x,y,width,height}
+      }),[fromId,toId])
+      assert(from.width && from.height && to.width && to.height)
       // The icon at the leading edge is a separate pin button.
       const startX=from.x+from.width/2, startY=from.y+from.height/2
       await page.mouse.move(startX,startY)
