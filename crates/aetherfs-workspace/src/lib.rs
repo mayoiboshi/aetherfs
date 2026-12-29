@@ -13,6 +13,7 @@ mod delivery_lifecycle;
 mod delivery_apply;
 mod delivery_code_view;
 mod delete;
+mod retention;
 mod docs_view;
 mod frozen_git;
 mod error;
@@ -66,7 +67,7 @@ pub use types::{
     DiffFileChange, DiffHunk, DiffKind, DiffReport, DetectedGitRepo, EnvMountSpec, InheritedChange,
     PublishRequest, RepoApplySummary, RollbackResult, SpawnRequest, SpawnResult, SpawnSource,
     SnapshotMeta, TreeUsageSummary, WorkspaceDetail, WorkspacePaths,
-    DeleteWorkspacePreflight, DeleteWorkspaceResult, DeleteProjectResult,
+    DeleteWorkspacePreflight, DeleteWorkspaceResult, DeleteProjectResult, RetentionRisk,
 };
 
 #[cfg(test)]

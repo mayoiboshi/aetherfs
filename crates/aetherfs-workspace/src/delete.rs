@@ -7,8 +7,9 @@ use walkdir::WalkDir;
 use aetherfs_apfs::{fsync_dir, remove_tree_force, try_operation_lock};
 use aetherfs_cas::{JournalEntry, JournalOp, JournalPhase};
 
-use crate::delivery::commits_ahead_count;
-use crate::git_util::{discover_git_repos, git_command, random_hex, run_git, safe_join_rel};
+use crate::retention::{check_refs, RepoImport};
+use crate::RetentionRisk;
+use crate::git_util::{discover_git_repos, git_command, random_hex, safe_join_rel};
 use crate::project::normalize_repo_rel_path;
 use crate::types::{
     DeleteProjectResult, DeleteWorkspacePreflight, DeleteWorkspaceResult,
@@ -19,6 +20,8 @@ const PREFLIGHT_FILE_LIMIT: usize = 50;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ImportBaseline {
+    #[serde(default)]
+    repositories: BTreeMap<String, RepoImport>,
     files: BTreeMap<String, String>,
     // Immutable dependency entries are already stored once in env_manifests.
     mount: Option<(String, String)>,
@@ -163,7 +166,13 @@ impl WorkspaceManager {
                             format!("dir:{}", meta.permissions().mode() & 0o7777),
                         );
                     }
-                    Some(serde_json::to_string(&ImportBaseline { files, mount })?)
+                    let work = self.workspace_paths(id)?.work;
+                    let mut repositories = BTreeMap::new();
+                    for repo in self.store.db().list_workspace_repos(id)? {
+                        let dir = safe_join_rel(&work, &repo.rel_path)?;
+                        repositories.insert(repo.rel_path.clone(), RepoImport::capture(&dir, &repo)?);
+                    }
+                    Some(serde_json::to_string(&ImportBaseline { files, mount, repositories })?)
                 }
                 Err(_) => None,
             }
@@ -184,6 +193,18 @@ impl WorkspaceManager {
         Ok(())
     }
 
+    pub(crate) fn record_added_repo(
+        &self, repo: &aetherfs_cas::WorkspaceRepoRecord, dir: &Path,
+    ) -> Result<(), WorkspaceError> {
+        let db = self.store.db();
+        let Some(old) = db.workspace_baseline(&repo.ws_id)? else { return Ok(()); };
+        let mut baseline: ImportBaseline = serde_json::from_str(&old)?;
+        // Never refresh another repository or the ordinary files to today's state.
+        baseline.repositories.insert(repo.rel_path.clone(), RepoImport::capture(dir,repo)?);
+        db.replace_import_manifest(&repo.ws_id, &old, &serde_json::to_string(&baseline)?)?;
+        Ok(())
+    }
+
     fn ordinary_changes(&self, id: &str) -> Result<Vec<String>, WorkspaceError> {
         let Some(baseline) = self.store.db().workspace_baseline(id)? else {
             return Ok(vec!["[missing import baseline]".into()]);
@@ -191,6 +212,7 @@ impl WorkspaceManager {
         let ImportBaseline {
             files: mut old,
             mount,
+            ..
         } = serde_json::from_str(&baseline)?;
         if let Some((path, env)) = mount {
             for (name, signature) in self.store.db().imported_env_files(&env)? {
@@ -239,6 +261,7 @@ impl WorkspaceManager {
             }
         }
 
+        let mut risks = Vec::new();
         let mut dirty_repos = Vec::new();
         let mut unsaved_files = Vec::new();
         let mut unsaved_file_total = 0usize;
@@ -278,19 +301,8 @@ impl WorkspaceManager {
                 }
             }
 
-            let mut frozen_commits: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-            for delivery in self.store.db().list_deliveries(Some(&ws.ws_id))? {
-                for repo in self.store.db().list_delivery_repos(&delivery.delivery_id)? {
-                    let set = frozen_commits.entry(repo.rel_path).or_default();
-                    if !repo.head_commit.is_empty() {
-                        set.insert(repo.head_commit);
-                    }
-                    if !repo.candidate_commit.is_empty() {
-                        set.insert(repo.candidate_commit);
-                    }
-                }
-            }
-            let empty_set = BTreeSet::new();
+            let baseline = self.store.db().workspace_baseline(ws_id)?
+                .and_then(|s| serde_json::from_str::<ImportBaseline>(&s).ok());
             let mut dirty_repo_set = BTreeSet::new();
 
             for (rel, base_commit) in &repos {
@@ -343,27 +355,15 @@ impl WorkspaceManager {
                     dirty_repo_set.insert(format!("{label} (status unavailable)"));
                 }
 
-                if let Ok(head) = run_git(&repo_dir, &["rev-parse", "HEAD"]) {
-                    let head = head.trim().to_string();
-                    let ahead = if base_commit.is_empty() {
-                        commits_ahead_count(&repo_dir, "", &head).unwrap_or(0)
-                    } else if crate::git_util::git_success(
-                        &repo_dir,
-                        &["cat-file", "-e", &format!("{base_commit}^{{commit}}")],
-                    ) {
-                        commits_ahead_count(&repo_dir, base_commit, &head).unwrap_or(0)
-                    } else if head != *base_commit {
-                        1
-                    } else {
-                        0
-                    };
-                    if ahead > 0 {
-                        let frozen = frozen_commits.get(rel).unwrap_or(&empty_set);
-                        if !frozen.contains(&head) {
-                            unfrozen_commits.push(format!("{label} (+{ahead})"));
-                            dirty_repo_set.insert(label.to_string());
-                        }
-                    }
+                let imported = baseline.as_ref().and_then(|b| b.repositories.get(rel));
+                let binding = bound.iter().find(|r| &r.rel_path == rel);
+                let issues = check_refs(&repo_dir, rel, base_commit, imported, binding, self.home().root())
+                    .unwrap_or_else(|_| vec![RetentionRisk::local("unverifiable_git",Some(rel),
+                        ".git","verify_repository")]);
+                for risk in issues {
+                    unfrozen_commits.push(format!("{label} · {}", risk.path));
+                    dirty_repo_set.insert(label.to_string());
+                    risks.push(risk);
                 }
             }
             dirty_repos = dirty_repo_set.into_iter().collect();
@@ -407,6 +407,7 @@ impl WorkspaceManager {
         };
 
         Ok(DeleteWorkspacePreflight {
+            risks,
             ws_id: ws.ws_id,
             name: ws.name,
             state: ws.state,

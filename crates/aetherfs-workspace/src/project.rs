@@ -524,6 +524,7 @@ impl WorkspaceManager {
             updated_at: now,
         };
         self.store.db().insert_workspace_repo(&record)?;
+        self.record_added_repo(&record, &dest)?;
 
         if rel_path == "." {
             ws.mode = "git".to_string();

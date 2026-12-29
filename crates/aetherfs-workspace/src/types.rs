@@ -81,7 +81,19 @@ pub struct DeleteWorkspaceResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RetentionRisk {
+    pub kind: String,
+    pub repo: Option<String>,
+    pub path: String,
+    pub bytes: Option<u64>,
+    pub independent_copy: bool,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeleteWorkspacePreflight {
+    #[serde(default)]
+    pub risks: Vec<RetentionRisk>,
     pub ws_id: String,
     pub name: String,
     pub state: String,

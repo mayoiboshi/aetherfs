@@ -258,6 +258,10 @@ pub struct RemoveArgs {
     #[arg(long, value_name = "ID")]
     pub ws: String,
 
+    /// Inspect retention risks without deleting the workspace.
+    #[arg(long)]
+    pub dry_run: bool,
+
     /// Delete even if the workspace has unsaved changes.
     #[arg(long)]
     pub force: bool,

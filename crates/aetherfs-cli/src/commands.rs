@@ -114,6 +114,16 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
             Ok(CommandOutput::ok(serde_json::to_value(&res)?, human))
         }
         Command::Remove(args) => {
+            if args.dry_run {
+                let check = mgr.workspace_delete_preflight(&args.ws)?;
+                let mut text = format!("{} · {} · {} snapshots, {} deliveries will be removed\n",
+                    check.ws_id,check.blocked_reason.as_deref().unwrap_or("ready"),check.snapshot_count,check.delivery_count);
+                for reason in &check.risks {
+                    text.push_str(&format!("  {} · {} · {} · {}\n", reason.repo.as_deref().unwrap_or("."),
+                        reason.kind,reason.path,reason.action));
+                }
+                return Ok(CommandOutput::ok(json!(check), text));
+            }
             let res = mgr.workspace_delete(&args.ws, args.force)?;
             let human = format!(
                 "Workspace {} ({}) deleted (removed_dir: {}, views removed: {}, deliveries removed: {}). Original repositories are untouched.\n",

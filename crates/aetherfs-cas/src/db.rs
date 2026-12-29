@@ -1185,6 +1185,22 @@ impl MetaDb {
         Ok(())
     }
 
+    /// Extend a single binding without changing manifests shared with forks.
+    pub fn replace_import_manifest(&self, id: &str, old: &str, new: &str) -> Result<(), CasError> {
+        let old_digest = crate::hash_bytes(old.as_bytes());
+        let digest = crate::hash_bytes(new.as_bytes());
+        let tx = self.unchecked_transaction()?;
+        tx.execute("INSERT OR IGNORE INTO import_manifests VALUES (?1, ?2)", params![digest, new])?;
+        if tx.execute("UPDATE workspace_baselines SET digest=?1 WHERE ws_id=?2 AND digest=?3",
+            params![digest, id, old_digest])? != 1 {
+            return Err(CasError::InvalidInput("Import baseline changed".into()));
+        }
+        tx.execute("DELETE FROM import_manifests WHERE digest=?1 AND NOT EXISTS
+            (SELECT 1 FROM workspace_baselines WHERE digest=?1)", [&old_digest])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn workspace_baseline(&self, id: &str) -> Result<Option<String>, CasError> {
         Ok(self.conn.query_row("SELECT files FROM workspace_baselines JOIN import_manifests USING (digest) WHERE ws_id=?1",
             [id], |row| row.get(0)).optional()?)

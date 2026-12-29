@@ -32,7 +32,7 @@ fn workspace_delete_clean_removes_owned_copy_and_preserves_origin() {
     let ws = spawn_git_ws(&mgr, &origin, None);
     let ws_id = ws.workspace.ws_id.clone();
 
-    // Unfrozen commit ahead of base is unsaved, but becomes safe once frozen in a Delivery.
+    // The local delivery will disappear on removal. Only an independently retained commit survives.
     fs::write(
         ws.paths.work.join("tracked.txt"),
         b"line1\nline2 changed in ws\nline3\n",
@@ -57,6 +57,15 @@ fn workspace_delete_clean_removes_owned_copy_and_preserves_origin() {
         .unwrap();
     let delivery_id = frozen.delivery.delivery_id.clone();
     assert!(home.delivery_dir(&delivery_id).is_dir());
+    assert!(mgr.workspace_delete_preflight(&ws_id).unwrap().requires_force);
+    let preview = mgr.apply_delivery_dry_run(DeliveryApplyDryRunRequest {
+        delivery_id: delivery_id.clone(), branch: Some("review-independent".into()), target_dir: None,
+    }).unwrap();
+    assert!(mgr.workspace_delete_preflight(&ws_id).unwrap().requires_force);
+    mgr.apply_delivery_confirm(&delivery_id,preview.plan_id.as_deref().unwrap()).unwrap();
+    let retained = mgr.workspace_delete_preflight(&ws_id).unwrap();
+    assert!(retained.can_delete_directly, "{retained:?}");
+    assert!(retained.will_delete_deliveries && retained.will_delete_snapshots);
 
     let view_live = mgr.materialize_code_view_readonly(&ws_id).unwrap();
     let view_snap = home
@@ -524,4 +533,31 @@ fn identical_imports_share_a_baseline_and_report_modified_dependencies() {
     assert_eq!(check.unsaved_files, vec!["node_modules/x"]);
     mgr.workspace_delete(&b.workspace.ws_id, true).unwrap();
     assert_eq!(count(), 0);
+}
+
+#[test]
+fn inspect_all_stashes_aliases_and_unresolved_refs_without_mutating_git() {
+    let (tmp,_,mgr)=setup();
+    let origin=tmp.path().join("origin");
+    init_git_repo(&origin);
+    git(&origin,&["branch","inherited"]);
+    let w=spawn_git_ws(&mgr,&origin,None);
+    let id=&w.workspace.ws_id;
+    let work=&w.paths.work;
+    git(work,&["branch","alias"]);
+    assert!(mgr.workspace_delete_preflight(id).unwrap().can_delete_directly);
+    for item in ["first","second"] {
+        fs::write(work.join("tracked.txt"),item).unwrap();
+        git(work,&["stash","push","-m",item]);
+    }
+    let stashes=git(work,&["stash","list","--format=%H"]);
+    let check=mgr.workspace_delete_preflight(id).unwrap();
+    assert_eq!(check.risks.iter().filter(|r| r.kind=="stash").count(),2,"{check:?}");
+    assert_eq!(mgr.workspace_delete(id,false).unwrap_err().exit_code(),3);
+    assert_eq!(stashes,git(work,&["stash","list","--format=%H"]));
+    git(work,&["stash","clear"]);
+    fs::write(work.join(".git/refs/heads/unreadable"),b"incomplete").unwrap();
+    let check=mgr.workspace_delete_preflight(id).unwrap();
+    assert!(check.requires_force);
+    assert!(check.risks.iter().any(|r| r.kind=="unverifiable_git"));
 }
