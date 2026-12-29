@@ -63,6 +63,9 @@ function closeModal(opts) {
   const restore = !opts || opts.restoreFocus !== false;
   if (opts && opts.clearStack) state.modalStack = [];
   const curKind = state.modal ? state.modal.kind : null;
+  if (curKind==="removalOutcome" && state.authed) {
+    queueMicrotask(()=>{ if (!state.modal && state.authed) refreshAll(true); });
+  }
   if (!(opts && opts.clearStack) && state.modalStack.length > 0 && curKind !== "deleteWs") {
     const popped = state.modalStack.pop();
     if (popped && popped.modal) {
@@ -1001,6 +1004,12 @@ async function submitDeleteWorkspace(force) {
     cur.busy = false;
     cur.forceAck=false;
     const code = (err.data && (err.data.code || err.data.error)) || "";
+    if (code==="WORKSPACE_DELETE_COMMITTED" || code==="WORKSPACE_DELETE_PENDING" || err.network || err.status>=500) {
+      state.modalStack=[];
+      state.modal={kind:"removalOutcome",name:wsName,id:wsId,error:err,committed:code==="WORKSPACE_DELETE_COMMITTED"};
+      renderModal();
+      return;
+    }
     if (err.status === 409 && ["WORKSPACE_HAS_UNSAVED_CHANGES","DELETE_PREFLIGHT_STALE"].includes(code)) {
       cur.stale = true;
       cur.forceAck = false;
@@ -1187,6 +1196,15 @@ function renderModal() {
 }
 
 function renderModalInner(root, m) {
+  if (m.kind==="removalOutcome") {
+    const title=m.committed ? L("工作区已移除，待清理文件","Workspace removed, cleanup pending") : L("需要核对删除结果","Review the removal outcome");
+    const ref=m.error.data?.operation_id || m.id;
+    root.innerHTML=modalShell(title,m.name,
+      '<div data-removal-outcome role="alert"><p>'+esc(localizeError(m.error))+'</p><code style="overflow-wrap:anywhere">'+esc(ref)+'</code>'+
+      (m.committed?'<p><code>afs repair --json</code></p>':"")+'</div>',
+      '<span></span><button class="btn" data-action="close-modal">'+esc(t("close"))+'</button>');
+    return;
+  }
   if (m.kind==="removalResult") {
     const batch=m.result.batch;
     const extra=batch?.batch_id || m.result.preserved || "";

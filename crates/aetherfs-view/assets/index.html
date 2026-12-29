@@ -1492,7 +1492,10 @@ async function refreshAll(isAuto) {
       const view={docs:"docsView",inputs:"inputsView",deliveries:"artifactsView",code:"codeView"}[tab];
       const manual=!isAuto && !firstLoad;
       if (tab==="deliveries") {
-        if (state.selectedDeliveryId) await ensureDeliveryDetailLoaded(true);
+        if (state.selectedDeliveryId) {
+          await ensureDeliveryDetailLoaded(true);
+          if (state.deliveryDetailError) fresh=false;
+        }
         if (!loadedWorkspace(viewed) || state.activeTab!==tab) return;
         if (state.selectedFile) {
           delete state.previewCache[viewed + ":" + state.selectedFile + ":" + (state.draftPreviewPublished ? "pub" : "draft")];

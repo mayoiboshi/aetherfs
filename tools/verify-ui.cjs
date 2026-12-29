@@ -67,8 +67,9 @@ async function main() {
   fs.mkdirSync(uiDir)
   // Only publish a complete result. Creation and the first write can race the observer.
   fs.writeFileSync(join(uiDir,'open'), '#!/bin/sh\ntmp="$HOME/finder-target.$$"\nprintf "%s" "$1" > "$tmp" && /bin/mv "$tmp" "$HOME/finder-target"\n', {mode:0o755})
-  let testProject, child
+  let testProject, child, cleanupTask
   if (protection) {
+    cleanupTask=run("spawn","--name","Cleanup fixture").workspace.ws_id
     testProject=run('project','create','Retention','--no-default-ws').project.project_id
     child=run('spawn','--name','Protection','--project',testProject)
     fs.writeFileSync(join(child.paths.work,'local.txt'),'unique')
@@ -104,6 +105,7 @@ async function main() {
       return route.continue()
     }
     if(protection && path==="/api/workspaces/spawn" && req.postDataJSON().source_path===join(base,"missing-input")) return route.continue()
+    if(protection && path==="/api/workspaces/"+cleanupTask && req.method()==="DELETE") return route.continue()
     if(protection && path==="/api/projects/"+testProject && req.method()==="DELETE"){
       const request=new URL(req.url())
       assert.match(request.searchParams.get("confirm")||"",/^[0-9a-f]{64}$/)
@@ -204,6 +206,41 @@ async function main() {
     assert.ok((await dialog.textContent()).includes('local-data/note.md'))
     assert.equal(await button('force-delete-ws').isDisabled(),true)
     await button('close-modal').click()
+    // A real I/O failure after metadata commit must not be presented as
+    // a failed GET preflight or offer another DELETE of a nonexistent ID.
+    const views=join(env.AETHERFS_HOME,'views')
+    const readonly=join(views,cleanupTask+'-code')
+    fs.mkdirSync(readonly)
+    await page.locator('[data-select-ws="'+cleanupTask+'"]').first().hover()
+    await page.locator('[data-del-ws="'+cleanupTask+'"]').click()
+    await page.waitForSelector('[data-action="submit-delete-ws"]:enabled')
+    const mode=fs.statSync(views).mode&0o777
+    try {
+      fs.chmodSync(views,0o500)
+      await button('submit-delete-ws').click()
+      await page.waitForSelector('[data-removal-outcome]')
+      const outcome=await dialog.innerText()
+      assert.match(outcome,/工作区已移除，待清理文件/)
+      assert.match(outcome,/del-ws-.*afs repair --json/s)
+      assert.doesNotMatch(outcome,/预检|删除前检查|未确认|重新检查/)
+      assert.equal(await button('submit-delete-ws').count(),0)
+      assert.ok(fs.existsSync(readonly))
+    } finally { fs.chmodSync(views,mode) }
+    assert.deepEqual(run('repair').errors,[])
+    assert(!fs.existsSync(readonly))
+    await button('close-modal').click()
+    await page.waitForSelector('[data-select-ws="'+cleanupTask+'"]',{state:'detached'})
+    await page.click('[data-tab="deliveries"]')
+    await page.waitForSelector('.ds-receipt')
+    deny='/api/deliveries/'+delivery.delivery.delivery_id
+    await page.locator('#toastRoot [role=status]').filter({hasText:'数据已刷新'}).first().waitFor({state:'detached'})
+    await button('refresh-all').click()
+    await button('retry-delivery-detail').waitFor()
+    await page.waitForFunction(()=>!document.querySelector('#globalRefreshBtn:disabled'))
+    assert.equal(await page.locator('#toastRoot [role=status]').filter({hasText:'数据已刷新'}).count(),0)
+    deny=''
+    await button('retry-delivery-detail').click()
+    await page.waitForSelector('.ds-receipt')
     const task=child.workspace.ws_id
     const content=page.locator('.code-reader-body').first()
     const read=async s=>content.getByText(s,{exact:false}).first().waitFor()

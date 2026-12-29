@@ -920,7 +920,24 @@ pub(crate) async fn delete_workspace(
             .map_err(|e| workspace_error_response(WorkspaceError::from(e)))?;
         mgr.workspace_delete_checked(&id, force, query.confirm.as_deref())
             .map(Json)
-            .map_err(workspace_error_response)
+            .map_err(|error| {
+                if error.error_code() != "WORKSPACE_DELETE_COMMITTED" {
+                    return workspace_error_response(error);
+                }
+                // A confirmed removal can still have pending physical cleanup.
+                // The removed ID no longer has a valid preflight endpoint.
+                let receipt = mgr.store().journals().and_then(|s| s.list()).ok()
+                    .and_then(|entries| entries.into_iter()
+                        .filter(|j| j.op == aetherfs_cas::JournalOp::DeleteWorkspace
+                            && j.db_row_id.as_deref() == Some(&id))
+                        .max_by(|a,b|a.updated_at.cmp(&b.updated_at)));
+                let code = error.error_code();
+                (StatusCode::CONFLICT, Json(json!({
+                    "error": code, "code": code, "category":error.category(),
+                    "message":error.to_string(), "next_command":"afs repair --json",
+                    "ws_id":id, "operation_id": receipt.map(|entry|entry.op_id), "committed":true,
+                }))).into_response()
+            })
     })
     .await
     .map_err(|e| error_response(StatusCode::INTERNAL_SERVER_ERROR, "JOIN_ERROR", e.to_string()))?
