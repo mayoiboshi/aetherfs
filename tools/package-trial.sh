@@ -5,12 +5,15 @@ cd "$root"
 output="${1:?Usage: tools/package-trial.sh <new-package-directory>}"
 [[ ! -e "$output" && ! -e "$output-macos-arm64.tar.gz" ]] || { echo "Use an empty package destination" >&2; exit 1; }
 [[ "$(uname -m)" == arm64 && "$(uname -s)" == Darwin ]] || exit 1
-export CARGO_TARGET_DIR="$root/target"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
 cargo build --offline --release --locked --quiet
-version="$(target/release/afs --version)"
-[[ "$version" == "afs 2.0.0-rc.1" ]] || { echo "Unexpected binary version" >&2; exit 1; }
+exe="$CARGO_TARGET_DIR/release/afs"
+version="$("$exe" --version)"
+expected="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)"
+[[ -n "$expected" && "$version" == "afs $expected" ]] || { echo "Unexpected binary version" >&2; exit 1; }
 mkdir -p "$output/libexec" "$output/bin" "$output/scripts"
-install -m 755 target/release/afs "$output/libexec/afs"
+"$exe" version --build-only --json > "$output/BUILD.json"
+install -m 755 "$exe" "$output/libexec/afs"
 install -m 755 trial/bin/afs "$output/bin/afs"
 install -m 755 trial/bin/afs "$output/bin/afs-rc"
 install -m 755 trial/打开工作台.command "$output/打开工作台.command"
@@ -21,5 +24,5 @@ install -m 644 trial/TRIAL-GUIDE.md "$output/TRIAL-GUIDE.md"
 install -m 644 RELEASE.md "$output/RELEASE.md"
 install -m 644 LICENSE "$output/LICENSE"
 printf '%s\n' "$version" > "$output/VERSION"
-(cd "$output" && shasum -a 256 bin/* libexec/afs scripts/* *.command *.md LICENSE VERSION > SHA256SUMS)
+(cd "$output" && shasum -a 256 bin/* libexec/afs scripts/* *.command *.md LICENSE VERSION BUILD.json > SHA256SUMS)
 COPYFILE_DISABLE=1 tar -czf "$output-macos-arm64.tar.gz" -C "$(dirname "$output")" "$(basename "$output")"

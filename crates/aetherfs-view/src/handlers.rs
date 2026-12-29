@@ -672,6 +672,8 @@ pub(crate) async fn activity(State(home): State<AetherHome>) -> Result<Json<Valu
             workspaces.push(value);
         }
         Ok(Json(json!({
+            "build": aetherfs_cas::BuildInfo::new(cfg!(feature = "dev-instance"),
+                Some(mgr.store().db().schema_version().map_err(|e| view_error_response(ViewError::Cas(e)))?)),
             "workspaces": workspaces,
             "projects": build_project_summaries(&mgr).map_err(workspace_error_response)?,
             "shortcuts_dir": read_config(mgr.home()).shortcuts_dir,

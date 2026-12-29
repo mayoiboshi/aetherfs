@@ -28,7 +28,11 @@ function unpack(label) {
   const rc=join(root,"bin/afs-rc")
   run(root,"/usr/bin/shasum",["-a","256","-c","SHA256SUMS"])
   for(const exe of [bin,rc]){
-    assert.equal(run(root,exe,["--version"]),"afs 2.0.0-rc.1")
+    const info=JSON.parse(fs.readFileSync(join(root,"BUILD.json")))
+    assert.equal(run(root,exe,["--version"]),"afs "+info.version)
+    assert.equal(info.channel,"stable")
+    assert.deepEqual(JSON.parse(run(root,exe,["version","--build-only","--json"])),info)
+    assert.equal(JSON.parse(run(root,exe,["--json","version"])).database_state,"missing")
     const blocked=spawnSync(exe,["--home",join(root,"unexpected"),"status"],{cwd:root,env})
     assert.equal(blocked.status,2)
   }

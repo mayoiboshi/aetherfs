@@ -30,6 +30,13 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Show the running build and database compatibility without initialization or migration.
+    Version {
+        /// Do not inspect any data directory.
+        #[arg(long)]
+        build_only: bool,
+    },
+
     /// Spawn a new copy-on-write workspace.
     Spawn(SpawnArgs),
 

@@ -32,6 +32,22 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
     #[cfg(feature = "dev-instance")]
     let cli = development_config(cli)?;
     set_json_mode(cli.json);
+    if let Command::Version { build_only } = cli.command {
+        let dev = cfg!(feature = "dev-instance");
+        let info = if build_only || HostClient::from_env().is_some() {
+            aetherfs_cas::BuildInfo::new(dev, None)
+        } else {
+            let root = match cli.home { Some(path) => path, None => AetherHome::default_path()? };
+            aetherfs_cas::BuildInfo::probe(dev, &root)
+        };
+        let text = format!(
+            "AetherFS {} ({})\nCommit: {}\nSource: {}\nReadable schema: {}–{} (upgrade from {}–{})\nDatabase: {} ({})\n",
+            info.version, info.channel, info.commit, info.source_id, info.schema_min, info.schema_max,
+            info.migrates_from[0], info.migrates_from[1],
+            info.database_schema.map(|v| v.to_string()).unwrap_or_else(|| "-".into()), info.database_state,
+        );
+        return Ok(CommandOutput::ok(json!(info), text));
+    }
     // A location probe outside AFS must not initialize storage. Managed
     // callers query the authenticated host even when HOME is isolated.
     if let Command::Whereami { expect } = cli.command {
@@ -657,7 +673,7 @@ pub fn execute(cli: crate::cli::Cli) -> Result<CommandOutput, WorkspaceError> {
             }
             Ok(CommandOutput::ok(serde_json::to_value(&report)?, human))
         }
-        Command::Whereami { .. } => unreachable!("handled before manager open"),
+        Command::Version { .. } | Command::Whereami { .. } => unreachable!("handled before manager open"),
         Command::Ui(_) => unreachable!("handled before manager open"),
         Command::Auth(_) => unreachable!("handled before manager open"),
         Command::Context(args) => {
@@ -1786,7 +1802,7 @@ fn route_managed_command(client: &HostClient, cmd: &Command) -> Result<CommandOu
     }
 
     let route = match cmd {
-        Command::Whereami { .. } => unreachable!("handled before routing"),
+        Command::Version { .. } | Command::Whereami { .. } => unreachable!("handled before routing"),
         Command::Context(args) => {
             let mut params = json!({});
             if let Some(ws) = &args.ws {

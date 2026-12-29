@@ -497,6 +497,15 @@ impl std::fmt::Debug for MetaDb {
 }
 
 impl MetaDb {
+    /// A version probe must also work for older/newer metadata, without a migration.
+    pub fn probe_version(path: &Path) -> Result<i32, CasError> {
+        use rusqlite::OpenFlags;
+        let conn = Connection::open_with_flags(path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        conn.busy_timeout(Duration::from_secs(2))?;
+        Ok(conn.query_row("PRAGMA user_version", [], |row| row.get(0))?)
+    }
+
     /// Read the existing registry without creating a database or migrating it.
     pub fn open_read_only(path: &Path) -> Result<Self, CasError> {
         use rusqlite::OpenFlags;

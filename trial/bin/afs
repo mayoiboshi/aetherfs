@@ -25,6 +25,13 @@ if [[ -L "$AETHERFS_HOME" || -L "$AETHERFS_HOME/.root" ]]; then
     echo "拒绝通过符号链接打开数据目录。" >&2
     exit 3
 fi
+for arg in "$@"; do
+    case "$arg" in
+        --json|--json-errors) continue ;;
+        version) exec "$root/libexec/afs" "$@" ;;
+        *) break ;;
+    esac
+done
 if [[ ! -f "$AETHERFS_HOME/.root" ]]; then
     if [[ "${0##*/}" == afs-rc ]]; then
         mkdir "$AETHERFS_HOME" || { echo "无法安全初始化 rc-home，请检查已有目录。" >&2; exit 3; }

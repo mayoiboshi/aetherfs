@@ -172,6 +172,16 @@ function renderSpaceAdminTab() {
     "</div>" +
   "</div>";
 
+  const build = state.status?.build;
+  const buildLine = !build ? "" : '<details class="muted" data-build-info style="font-size:12px;line-height:1.7;overflow-wrap:anywhere">' +
+    '<summary>AetherFS ' + esc(build.version) + ' · ' +
+    esc(build.channel === "development" ? L("开发配置", "Development") : L("正式配置", "Stable")) +
+    ' · ' + esc(String(build.commit).slice(0,12)) + ' · ' + L("数据库 ", "Database ") + esc(build.database_schema) + '</summary>' +
+    L("可直接读取 ", "Readable ") + esc(build.schema_min) + '–' + esc(build.schema_max) + ' · ' +
+    L("可升级自 ", "Upgrades from ") + esc(build.migrates_from.join("–")) + '<br>' +
+    L("提交 ", "Commit ") + '<code>' + esc(build.commit) + '</code><br>' +
+    L("源码摘要 ", "Source digest ") + '<code>' + esc(build.source_id) + '</code></details>';
+
   const dangerCard = '<div class="card card-pad danger-zone-card" style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">' +
     '<div style="min-width:0;flex:1">' +
       '<h2 class="card-title" style="margin:0 0 4px;color:var(--red)">' + esc(L("删除工作区", "Delete Workspace")) + "</h2>" +
@@ -185,7 +195,7 @@ function renderSpaceAdminTab() {
     repoCard +
     dirCard +
     accountCard +
-    dangerCard +
+    dangerCard + buildLine +
   "</div>";
 }
 
