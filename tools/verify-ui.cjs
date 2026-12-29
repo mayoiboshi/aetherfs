@@ -314,6 +314,14 @@ async function main() {
     await projectButton('expand').click()
     await title(orchard).dragTo(title(afsProject))
     assert.deepEqual(await order(),[studio,orchard,afsProject])
+    // A response with unchanged tree data must not replace a hovered title.
+    await title(orchard).hover()
+    assert(await page.evaluate(async id=>{
+      const key='[data-project-toggle="'+id+'"]'
+      const element=document.querySelector(key)
+      await loadLedger(true)
+      return !!element && document.querySelector(key)===element
+    },orchard))
     // A space measurement may finish after pointerdown or after capture.
     // Exercise the real request and preserve the active element in both cases.
     for (const [fromId,toId,started] of [[afsProject,orchard,false],[orchard,afsProject,true]]) {

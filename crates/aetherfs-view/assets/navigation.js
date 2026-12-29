@@ -205,6 +205,7 @@ function renderWsTreeRow(w, defaultWsId) {
   "</div>";
 }
 
+let lastSidebarTreeMarkup = null;
 function renderSidebarTree() {
   // An asynchronous storage/activity response can land between pointerdown
   // and the first move. Replacing the handle here would lose pointer capture.
@@ -279,7 +280,14 @@ function renderSidebarTree() {
       '<code>'+esc(b.batch_id)+'</code><ul>'+b.items.map(itemRow).join("")+'</ul>'+
       '<p>'+esc(L("核对后用 afs repair 继续恢复。","Review the batch before running afs repair."))+'</p></details>';
   });
-  document.getElementById("sidebarTree").innerHTML = pending.join("") + blocks.join("");
+  const container = document.getElementById("sidebarTree");
+  const markup = pending.join("") + blocks.join("");
+  // Measuring storage often refreshes just the footer. Keep the same project
+  // handles between hover and pointerdown, even before a drag has started.
+  if (markup !== lastSidebarTreeMarkup || !container.firstElementChild) {
+    container.innerHTML = markup;
+    lastSidebarTreeMarkup = markup;
+  }
   restoreSidebarFocus(anchor);
 }
 
